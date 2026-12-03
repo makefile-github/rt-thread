@@ -5,6 +5,10 @@
  */
 #include "usbd_core.h"
 
+#if defined(CONFIG_USB_DBG_LEVEL) && defined(USB_DBG_LOG) && (CONFIG_USB_DBG_LEVEL >= USB_DBG_LOG)
+#error "fsdev cannot enable USB_DBG_LOG"
+#endif
+
 #ifndef CONFIG_USBDEV_FSDEV_PMA_ACCESS
 #error "please define CONFIG_USBDEV_FSDEV_PMA_ACCESS in usb_config.h"
 #endif
@@ -16,9 +20,8 @@
 #define CONFIG_USB_FSDEV_RAM_SIZE 512
 #endif
 
-#ifndef CONFIG_USBDEV_EP_NUM
+#undef CONFIG_USBDEV_EP_NUM
 #define CONFIG_USBDEV_EP_NUM 8
-#endif
 
 #define USB ((USB_TypeDef *)g_usbdev_bus[0].reg_base)
 
@@ -57,10 +60,30 @@ __WEAK void usb_dc_low_level_deinit(void)
 {
 }
 
+/**
+ * @brief Initialize the USB device controller.
+ * @param busid USB bus index (fsdev supports a single instance, bus 0).
+ * @retval 0 on success.
+ */
 int usb_dc_init(uint8_t busid)
 {
     usb_dc_low_level_init();
 
+#if defined(N32H4X_FSDEV)
+    /* N32H4x power-on sequence: the USB_CTRL reset value is 0x0300
+     * -- PD(bit9, power-down) and FRST(bit8, force-reset) are both set.
+     * 1. Clear PD, wait for the internal analog voltage reference to settle.
+     * 2. Clear FRST.
+     * 3. Clear the STS register to drop pending interrupts. */
+    USB->CNTR &= (uint32_t)~USB_CNTR_PDWN;   /* exit power-down */
+
+    /* Wait for the internal reference voltage to stabilise. */
+    for (volatile uint32_t i = 0U; i < 1000U; i++) {
+    }
+
+    USB->CNTR &= (uint32_t)~USB_CNTR_FRES;   /* clear force-reset flag */
+    USB->ISTR = 0U;                          /* clear pending interrupts */
+#else
     /* Init Device */
     /* CNTR_FRES = 1 */
     USB->CNTR = (uint16_t)USB_CNTR_FRES;
@@ -70,6 +93,7 @@ int usb_dc_init(uint8_t busid)
 
     /* Clear pending interrupts */
     USB->ISTR = 0U;
+#endif
 
     /*Set Btable Address*/
     USB->BTABLE = BTABLE_ADDRESS;
@@ -79,14 +103,22 @@ int usb_dc_init(uint8_t busid)
     /* Set winterruptmask variable */
     winterruptmask = USB_CNTR_CTRM | USB_CNTR_WKUPM |
                      USB_CNTR_SUSPM | USB_CNTR_ERRM |
-                     USB_CNTR_SOFM | USB_CNTR_ESOFM |
-                     USB_CNTR_RESETM;
+                     USB_CNTR_ESOFM | USB_CNTR_RESETM;
+
+#ifdef CONFIG_USBDEV_SOF_ENABLE
+    winterruptmask |= USB_CNTR_SOFM;
+#endif
 
     /* Set interrupt mask */
     USB->CNTR = (uint16_t)winterruptmask;
 
+#if defined(N32H4X_FSDEV)
+    /* Enabling DP Pull-UP through USB_CTRL.PU */
+    USB->CNTR |= (uint32_t)USB_CNTR_PU;
+#else
     /* Enabling DP Pull-UP bit to Connect internal PU resistor on USB DP line */
     USB->BCDR |= (uint16_t)USB_BCDR_DPPU;
+#endif
 
     return 0;
 }
@@ -131,10 +163,8 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep)
 {
     uint8_t ep_idx = USB_EP_GET_IDX(ep->bEndpointAddress);
 
-    if (ep_idx > (CONFIG_USBDEV_EP_NUM - 1)) {
-        USB_LOG_ERR("Ep addr %02x overflow\r\n", ep->bEndpointAddress);
-        return -1;
-    }
+    USB_ASSERT_MSG(ep_idx < CONFIG_USBDEV_EP_NUM, "Ep addr %02x overflow", ep->bEndpointAddress);
+    USB_ASSERT_MSG(USB_GET_ENDPOINT_TYPE(ep->bmAttributes) != USB_ENDPOINT_TYPE_ISOCHRONOUS, "iso endpoint not support in fsdev");
 
     uint16_t wEpRegVal;
 
@@ -157,7 +187,7 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep)
             break;
 
         default:
-            break;
+            return -1;
     }
 
     PCD_SET_EPTYPE(USB, ep_idx, wEpRegVal);
@@ -168,10 +198,9 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep)
         g_fsdev_udc.out_ep[ep_idx].ep_type = USB_GET_ENDPOINT_TYPE(ep->bmAttributes);
         g_fsdev_udc.out_ep[ep_idx].ep_enable = true;
         if (g_fsdev_udc.out_ep[ep_idx].ep_mps > g_fsdev_udc.out_ep[ep_idx].ep_pma_buf_len) {
-            if (g_fsdev_udc.pma_offset + g_fsdev_udc.out_ep[ep_idx].ep_mps > CONFIG_USB_FSDEV_RAM_SIZE) {
-                USB_LOG_ERR("Ep pma %02x overflow\r\n", ep->bEndpointAddress);
-                return -1;
-            }
+            USB_ASSERT_MSG((g_fsdev_udc.pma_offset + g_fsdev_udc.out_ep[ep_idx].ep_mps) <= CONFIG_USB_FSDEV_RAM_SIZE,
+                           "Ep pma %02x overflow", ep->bEndpointAddress);
+
             g_fsdev_udc.out_ep[ep_idx].ep_pma_buf_len = USB_GET_MAXPACKETSIZE(ep->wMaxPacketSize);
             g_fsdev_udc.out_ep[ep_idx].ep_pma_addr = g_fsdev_udc.pma_offset;
             /*Set the endpoint Receive buffer address */
@@ -186,10 +215,9 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep)
         g_fsdev_udc.in_ep[ep_idx].ep_type = USB_GET_ENDPOINT_TYPE(ep->bmAttributes);
         g_fsdev_udc.in_ep[ep_idx].ep_enable = true;
         if (g_fsdev_udc.in_ep[ep_idx].ep_mps > g_fsdev_udc.in_ep[ep_idx].ep_pma_buf_len) {
-            if (g_fsdev_udc.pma_offset + g_fsdev_udc.in_ep[ep_idx].ep_mps > CONFIG_USB_FSDEV_RAM_SIZE) {
-                USB_LOG_ERR("Ep pma %02x overflow\r\n", ep->bEndpointAddress);
-                return -1;
-            }
+            USB_ASSERT_MSG((g_fsdev_udc.pma_offset + g_fsdev_udc.in_ep[ep_idx].ep_mps) <= CONFIG_USB_FSDEV_RAM_SIZE,
+                           "Ep pma %02x overflow", ep->bEndpointAddress);
+
             g_fsdev_udc.in_ep[ep_idx].ep_pma_buf_len = USB_GET_MAXPACKETSIZE(ep->wMaxPacketSize);
             g_fsdev_udc.in_ep[ep_idx].ep_pma_addr = g_fsdev_udc.pma_offset;
             /*Set the endpoint Transmit buffer address */
@@ -323,6 +351,10 @@ int usbd_ep_start_read(uint8_t busid, const uint8_t ep, uint8_t *data, uint32_t 
     return 0;
 }
 
+/**
+ * @brief USB FS device interrupt handler: dispatches ISTR events.
+ * @param busid USB bus index (fsdev supports a single instance, bus 0).
+ */
 void USBD_IRQHandler(uint8_t busid)
 {
     uint16_t wIstr, wEPVal;
@@ -337,7 +369,13 @@ void USBD_IRQHandler(uint8_t busid)
             wIstr = USB->ISTR;
 
             /* extract highest priority endpoint number */
+#if defined(N32H4X_FSDEV)
+            /* EP_ID is at STS bits [11:8] */
+            ep_idx = (uint8_t)((wIstr & USB_ISTR_EP_ID) >> USB_ISTR_EP_ID_Pos);
+#else
+            /* ST: EP_ID is at ISTR bits [3:0] */
             ep_idx = (uint8_t)(wIstr & USB_ISTR_EP_ID);
+#endif
 
             if (ep_idx == 0U) {
                 if ((wIstr & USB_ISTR_DIR) == 0U) {
@@ -486,9 +524,12 @@ void USBD_IRQHandler(uint8_t busid)
 
         USB->CNTR |= (uint16_t)USB_CNTR_LP_MODE;
     }
+#ifdef CONFIG_USBDEV_SOF_ENABLE
     if (wIstr & USB_ISTR_SOF) {
         USB->ISTR &= (uint16_t)(~USB_ISTR_SOF);
+        usbd_event_sof_handler(0);
     }
+#endif
     if (wIstr & USB_ISTR_ESOF) {
         USB->ISTR &= (uint16_t)(~USB_ISTR_ESOF);
     }

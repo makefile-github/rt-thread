@@ -32,7 +32,7 @@ menu "Onboard Peripheral Drivers"
         select RT_LWIP_USING_HW_CHECKSUM
 
         if BSP_USING_ETH
-            choice
+            choice ETH_PHY_TYPE_SEL
                 prompt "Select ETH PHY type"
                 default ETH_PHY_USING_RTL8201F
 
@@ -43,7 +43,7 @@ menu "Onboard Peripheral Drivers"
                     select BSP_USING_TCA9539
             endchoice
 
-            choice
+            choice ETH_IF_SEL
                 prompt "Select ETH Communication Interface"
                 default ETH_INTERFACE_USING_MII
 
@@ -68,7 +68,7 @@ menu "Onboard Peripheral Drivers"
         bool "Enable EXMC"
         default n
         if BSP_USING_EXMC
-            choice
+            choice SDRAM_OR_NAND_SEL
                 prompt "Using SDRAM or NAND"
                 default BSP_USING_NAND
 
@@ -98,12 +98,17 @@ menu "Onboard Peripheral Drivers"
         select BSP_USING_I2C1
         default n
 
+    config BSP_USING_EXT_IO
+        bool
+        default y
+
 endmenu
 
 menu "On-chip Peripheral Drivers"
     config BSP_USING_GPIO
         bool "Enable GPIO"
         select RT_USING_PIN
+        select BSP_USING_TCA9539
         default y
 
     menuconfig BSP_USING_UART
@@ -136,6 +141,12 @@ menu "On-chip Peripheral Drivers"
                         range 0 65535
                         depends on RT_USING_SERIAL_V2
                         default 0
+
+                    config BSP_UART1_DMA_PING_BUFSIZE
+                        int "Set UART1 RX DMA ping-pong buffer size"
+                        range 32 65535
+                        depends on RT_USING_SERIAL_V2 && BSP_UART1_RX_USING_DMA
+                        default 64
                 endif
 
             menuconfig BSP_USING_UART2
@@ -163,6 +174,12 @@ menu "On-chip Peripheral Drivers"
                         range 0 65535
                         depends on RT_USING_SERIAL_V2
                         default 256
+
+                    config BSP_UART2_DMA_PING_BUFSIZE
+                        int "Set UART2 RX DMA ping-pong buffer size"
+                        range 32 65535
+                        depends on RT_USING_SERIAL_V2 && BSP_UART2_RX_USING_DMA
+                        default 64
                 endif
 
             menuconfig BSP_USING_UART3
@@ -241,6 +258,12 @@ menu "On-chip Peripheral Drivers"
                         range 0 65535
                         depends on RT_USING_SERIAL_V2
                         default 256
+
+                    config BSP_UART6_DMA_PING_BUFSIZE
+                        int "Set UART6 RX DMA ping-pong buffer size"
+                        range 32 65535
+                        depends on RT_USING_SERIAL_V2 && BSP_UART6_RX_USING_DMA
+                        default 64
                 endif
 
             menuconfig BSP_USING_UART7
@@ -268,6 +291,12 @@ menu "On-chip Peripheral Drivers"
                         range 0 65535
                         depends on RT_USING_SERIAL_V2
                         default 256
+
+                    config BSP_UART7_DMA_PING_BUFSIZE
+                        int "Set UART7 RX DMA ping-pong buffer size"
+                        range 32 65535
+                        depends on RT_USING_SERIAL_V2 && BSP_UART7_RX_USING_DMA
+                        default 64
                 endif
 
 
@@ -328,24 +357,25 @@ menu "On-chip Peripheral Drivers"
         default n
         select RT_USING_I2C
 
-        if BSP_USING_I2C
-            menuconfig BSP_USING_I2C1_SW
-                bool "Enable I2C1 BUS (software simulation)"
-                default n
-                select RT_USING_I2C_BITOPS
-                select RT_USING_PIN
-                if BSP_USING_I2C1_SW
-                    config BSP_I2C1_SCL_PIN
-                        int "i2c1 scl pin number"
-                        range 1 176
-                        default 51
-                    config BSP_I2C1_SDA_PIN
-                        int "I2C1 sda pin number"
-                        range 1 176
-                        default 90
-                endif
+    menuconfig BSP_USING_SOFT_I2C
+        bool "Enable software I2C (swi2c)"
+        default n
+        select RT_USING_I2C
+        select RT_USING_SOFT_I2C
+        if BSP_USING_SOFT_I2C
+        menuconfig BSP_USING_SOFT_I2C1
+            bool "Enable software I2C1 Bus (swi2c1)"
+            default n
+            select RT_USING_SOFT_I2C1
+            if BSP_USING_SOFT_I2C1
+                config RT_SOFT_I2C1_SCL_PIN
+                    int "swi2c1 SCL pin number"
+                    default 8
+                config RT_SOFT_I2C1_SDA_PIN
+                    int "swi2c1 SDA pin number"
+                    default 23
+            endif
         endif
-
         if BSP_USING_I2C
             config BSP_I2C_USING_DMA
                 bool
@@ -554,15 +584,30 @@ menu "On-chip Peripheral Drivers"
         default n
         select RT_USING_ADC
         if BSP_USING_ADC
-            config BSP_USING_ADC1
-                bool "using adc1"
+            menuconfig BSP_USING_ADC1
+                bool "Enable ADC1"
                 default n
-            config BSP_USING_ADC2
-                bool "using adc2"
+                if BSP_USING_ADC1
+                    config BSP_ADC1_USING_DMA
+                        bool "using adc1 dma"
+                        default n
+                endif
+            menuconfig BSP_USING_ADC2
+                bool "Enable ADC2"
                 default n
-            config BSP_USING_ADC3
-                bool "using adc3"
+                if BSP_USING_ADC2
+                    config BSP_ADC2_USING_DMA
+                        bool "using adc2 dma"
+                        default n
+                endif
+            menuconfig BSP_USING_ADC3
+                bool "Enable ADC3"
                 default n
+                if BSP_USING_ADC3
+                    config BSP_ADC3_USING_DMA
+                        bool "using adc3 dma"
+                        default n
+                endif
         endif
 
     menuconfig BSP_USING_DAC
@@ -598,7 +643,7 @@ menu "On-chip Peripheral Drivers"
         default n
         select RT_USING_WDT
         if BSP_USING_WDT_TMR
-            choice
+            choice SWDT_WDT_SEL
                 prompt "Select SWDT/WDT"
                 default BSP_USING_SWDT
 
@@ -618,7 +663,7 @@ menu "On-chip Peripheral Drivers"
         select RT_USING_RTC
         default n
         if BSP_USING_RTC
-            choice
+            choice CLK_SRC_SEL
                 prompt "Select clock source"
                 default BSP_RTC_USING_XTAL32
 
@@ -634,6 +679,7 @@ menu "On-chip Peripheral Drivers"
         bool "Enable SDIO"
         default n
         select RT_USING_SDIO
+        select RT_USING_DFS
         if BSP_USING_SDIO
             config BSP_USING_SDIO1
                 bool "Enable SDIO1"
@@ -648,7 +694,7 @@ menu "On-chip Peripheral Drivers"
         default n
         select RT_USING_PM
         if BSP_USING_PM
-            choice
+            choice BSP_WKTM_SEL
                 prompt "Select WKTM Clock Src"
                 default BSP_USING_WKTM_LRC
 
@@ -687,7 +733,7 @@ menu "On-chip Peripheral Drivers"
             default n
             select RT_HWCRYPTO_USING_AES
             if BSP_USING_AES
-                choice
+                choice AES_MODE_SEL
                     prompt "Select AES Mode"
                     default BSP_USING_AES_ECB
 
@@ -702,7 +748,7 @@ menu "On-chip Peripheral Drivers"
             default n
             select RT_HWCRYPTO_USING_SHA2
             if BSP_USING_HASH
-                choice
+                choice HASH_MODE_SEL
                     prompt "Select Hash Mode"
                     default BSP_USING_SHA2_256
 
@@ -790,60 +836,95 @@ menu "On-chip Peripheral Drivers"
     menuconfig BSP_USING_USB
         bool "Enable USB"
         default n
-        select RT_USING_USB_DEVICE if BSP_USING_USBD
-        select RT_USING_USB_HOST if BSP_USING_USBH
+        depends on !RT_USING_CHERRYUSB
         if BSP_USING_USB
-            choice
-                prompt "Select USB FS/HS Core"
-                default BSP_USING_USBFS
+            config BSP_USING_USBD
+                bool
+                default n
+            config BSP_USING_USBH
+                bool
+                default n
+            config BSP_USING_USBFS
+                bool "Use USBFS Core"
+                default n
+            if BSP_USING_USBFS
+                choice BSP_USBFS_MODE_SEL
+                    prompt "Select USB Mode"
+                    default BSP_USING_USBD_FS
 
-                config BSP_USING_USBFS
-                    bool "Use USBFS Core"
+                    config BSP_USING_USBD_FS
+                        bool "USB Device Mode"
+                        select BSP_USING_USBD
+                        select RT_USING_USB_DEVICE
 
-                config BSP_USING_USBHS
-                    bool "Use USBHS Core"
-            endchoice
-
-            choice
-                depends on BSP_USING_USBHS
-                prompt "Select USB PHY"
-                default BSP_USING_USBHS_PHY_EMBED
-
-                config BSP_USING_USBHS_PHY_EMBED
-                    bool "Use USBHS Embedded PHY"
-
-                config BSP_USING_USBHS_PHY_EXTERN
-                    bool "Use USBHS External PHY"
-                    select BSP_USING_I2C1
-                    select BSP_USING_TCA9539
-            endchoice
-
-            choice
-                prompt "Select USB Mode"
-                default BSP_USING_USBD
-
-                config BSP_USING_USBD
-                    bool "USB Device Mode"
-
-                config BSP_USING_USBH
-                    bool "USB Host Mode"
-            endchoice
-
-            if BSP_USING_USBD
-                config BSP_USING_USBD_VBUS_SENSING
-                    bool "Enable VBUS Sensing"
+                    config BSP_USING_USBH_FS
+                        bool "USB Host Mode"
+                        select BSP_USING_USBH
+                        select RT_USING_USB_HOST
+                endchoice
+                if BSP_USING_USBD_FS
+                    config BSP_USING_USBD_VBUS_SENSING
+                    bool "Enable VBUS Sensing for Device"
                     default y
+                endif
+                if BSP_USING_USBH_FS
+                    menuconfig RT_USBH_MSTORAGE
+                        bool "Enable Udisk Drivers for Host"
+                        default n
+                        if RT_USBH_MSTORAGE
+                            config UDISK_MOUNTPOINT
+                            string "Udisk mount dir"
+                            default "/"
+                        endif
+                endif
             endif
+            config BSP_USING_USBHS
+                bool "Use USBHS Core"
+                default n
+            if BSP_USING_USBHS
+                choice BSP_USBHS_MODE_SEL
+                    prompt "Select USB Mode"
+                    default BSP_USING_USBH_HS
 
-            if BSP_USING_USBH
-                menuconfig RT_USBH_MSTORAGE
-                    bool "Enable Udisk Drivers"
-                    default n
-                    if RT_USBH_MSTORAGE
-                        config UDISK_MOUNTPOINT
-                        string "Udisk mount dir"
-                        default "/"
-                    endif
+                    config BSP_USING_USBD_HS
+                        bool "USB Device Mode"
+                        select BSP_USING_USBD
+                        select RT_USING_USB_DEVICE
+                        depends on !BSP_USING_USBD_FS
+
+                    config BSP_USING_USBH_HS
+                        bool "USB Host Mode"
+                        select BSP_USING_USBH
+                        select RT_USING_USB_HOST
+                        depends on !BSP_USING_USBH_FS
+                endchoice
+                choice BSP_USBHS_PHY_E_SEL
+                    prompt "Select USB PHY"
+                    default BSP_USING_USBHS_PHY_EMBED
+
+                    config BSP_USING_USBHS_PHY_EMBED
+                        bool "Use USBHS Embedded PHY"
+
+                    config BSP_USING_USBHS_PHY_EXTERN
+                        bool "Use USBHS External PHY"
+                        select BSP_USING_I2C1
+                        select BSP_USING_TCA9539
+                endchoice
+                if BSP_USING_USBD_HS
+                    config BSP_USING_USBD_VBUS_SENSING
+                    bool "Enable VBUS Sensing for Device"
+                    default y
+                endif
+                if BSP_USING_USBH_HS
+                    menuconfig RT_USBH_MSTORAGE
+                        bool "Enable Udisk Drivers for Host"
+                        default n
+                        if RT_USBH_MSTORAGE
+                            config UDISK_MOUNTPOINT
+                            string "Udisk mount dir"
+                            default "/"
+                        endif
+                endif
             endif
         endif
 
@@ -884,53 +965,91 @@ menu "On-chip Peripheral Drivers"
                 endif
         endif
 
-    menuconfig BSP_USING_HWTIMER
-        bool "Enable Hw Timer"
+    menuconfig BSP_USING_CLOCK_TIMER
+        bool "Enable Clock Timer"
         default n
-        select RT_USING_HWTIMER
-        if BSP_USING_HWTIMER
+        select RT_USING_CLOCK_TIME
+        if BSP_USING_CLOCK_TIMER
             config BSP_USING_TMRA_1
-                bool "Use Timer_a1 As The Hw Timer"
+                bool "Use Timer_a1 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_2
-                bool "Use Timer_a2 As The Hw Timer"
+                bool "Use Timer_a2 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_3
-                bool "Use Timer_a3 As The Hw Timer"
+                bool "Use Timer_a3 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_4
-                bool "Use Timer_a4 As The Hw Timer"
+                bool "Use Timer_a4 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_5
-                bool "Use Timer_a5 As The Hw Timer"
+                bool "Use Timer_a5 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_6
-                bool "Use Timer_a6 As The Hw Timer"
+                bool "Use Timer_a6 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_7
-                bool "Use Timer_a7 As The Hw Timer"
+                bool "Use Timer_a7 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_8
-                bool "Use Timer_a8 As The Hw Timer"
+                bool "Use Timer_a8 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_9
-                bool "Use Timer_a9 As The Hw Timer"
+                bool "Use Timer_a9 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_10
-                bool "Use Timer_a10 As The Hw Timer"
+                bool "Use Timer_a10 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_11
-                bool "Use Timer_a11 As The Hw Timer"
+                bool "Use Timer_a11 As The Clock Timer"
                 default n
             config BSP_USING_TMRA_12
-                bool "Use Timer_a12 As The Hw Timer"
+                bool "Use Timer_a12 As The Clock Timer"
                 default n
         endif
-
+    menuconfig BSP_USING_INPUT_CAPTURE
+        bool "Enable Input Capture"
+        default n
+        select RT_USING_INPUT_CAPTURE
+        if BSP_USING_INPUT_CAPTURE
+            menuconfig BSP_USING_INPUT_CAPTURE_TMR6
+                bool "Use Timer6 As The Input Capture"
+                default n
+                if BSP_USING_INPUT_CAPTURE_TMR6
+                    config BSP_USING_INPUT_CAPTURE_TMR6_1
+                        bool "unit 1"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_2
+                        bool "unit 2"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_3
+                        bool "unit 3"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_4
+                        bool "unit 4"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_5
+                        bool "unit 5"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_6
+                        bool "unit 6"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_7
+                        bool "unit 7"
+                    config BSP_USING_INPUT_CAPTURE_TMR6_8
+                        bool "unit 8"
+                endif
+        endif
 endmenu
 
 menu "Board extended module Drivers"
 
 endmenu
+
+    config RT_SOFT_I2C1_HAS_PIN_DEFAULT
+        bool
+        default y if RT_USING_SOFT_I2C1
+
+    config RT_SOFT_I2C1_SCL_PIN_DEFAULT
+        int
+        default 8 if RT_USING_SOFT_I2C1
+
+    config RT_SOFT_I2C1_SDA_PIN_DEFAULT
+        int
+        default 23 if RT_USING_SOFT_I2C1
 
 endmenu

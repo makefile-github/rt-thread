@@ -1,47 +1,75 @@
-# RT-Smart QEMU SYSTEM RISC-V RV64 BSP
+# QEMU RISC-V virt BSP
 
-English | [中文](./README_ch.md)
+English | [中文](README_cn.md)
 
-## 1. Introduction
+This BSP runs RT-Thread in S-mode on QEMU's RISC-V `virt` machine. The directory
+name is retained for compatibility, while Kconfig supports both RV32 and RV64.
+RV64 is the default. RT-Thread Smart remains RV64-only; RV32 currently targets
+the standard RT-Thread kernel.
 
-QEMU can emulate both 32-bit and 64-bit RISC-V CPUs. Use the qemu-system-riscv64 executable to simulate a 64-bit RISC-V machine, qemu-system-riscv32 executable to simulate a 32-bit RISC-V machine.
+## Build
 
-QEMU has generally good support for RISC-V guests. It has support for several different machines. The reason we support so many is that RISC-V hardware is much more widely varying than x86 hardware. RISC-V CPUs are generally built into “system-on-chip” (SoC) designs created by many different companies with different devices, and these SoCs are then built into machines which can vary still further even if they use the same SoC.
+Install SCons, QEMU RISC-V system emulation, and a RISC-V GCC toolchain. The
+toolchain used for RV32 must provide the selected RV32 multilib.
 
-For most boards the CPU type is fixed (matching what the hardware has), so typically you don’t need to specify the CPU type by hand, except for special cases like the virt board.
+```sh
+export RTT_EXEC_PATH=/path/to/toolchain/bin
+export RTT_CC_PREFIX=riscv64-unknown-elf-
 
-## 2. Building
-
-It's tedious to properly build a kernel since each RISC-V toolchain is specified to one RISC-V ISA. So you have to use different toolchain for different RISC-V ISAs.
-Here we focus on 2 types of ISA: `rv64imafdcv` and `rv64imac`.
-
-If you are not sure what kinds of ISA you need, then `rv64imac` should satisfied your case most time. Given a riscv toolchain, you can check the ISA it supports like this:
-
-```bash
-root@a9025fd90fd4:/home/rtthread-smart# riscv64-unknown-linux-musl-gcc -v
-Using built-in specs.
-COLLECT_GCC=riscv64-unknown-linux-musl-gcc
-COLLECT_LTO_WRAPPER=/home/rtthread-smart/tools/gnu_gcc/riscv64-linux-musleabi_for_x86_64-pc-linux-gnu/bin/../libexec/gcc/riscv64-unknown-linux-musl/10.1.0/lto-wrapper
-Target: riscv64-unknown-linux-musl
-Configured with: /builds/alliance/risc-v-toolchain/riscv-gcc/configure --target=riscv64-unknown-linux-musl --prefix=/builds/alliance/risc-v-toolchain/install-native/ --with-sysroot=/builds/alliance/risc-v-toolchain/install-native//riscv64-unknown-linux-musl --with-system-zlib --enable-shared --enable-tls --enable-languages=c,c++ --disable-libmudflap --disable-libssp --disable-libquadmath --disable-libsanitizer --disable-nls --disable-bootstrap --src=/builds/alliance/risc-v-toolchain/riscv-gcc --disable-multilib --with-abi=lp64 --with-arch=rv64imac --with-tune=rocket 'CFLAGS_FOR_TARGET=-O2   -mcmodel=medany -march=rv64imac -mabi=lp64 -D __riscv_soft_float' 'CXXFLAGS_FOR_TARGET=-O2   -mcmodel=medany -march=rv64imac -mabi=lp64 -D __riscv_soft_float'
-Thread model: posix
-Supported LTO compression algorithms: zlib
-gcc version 10.1.0 (GCC) 
+scons --menuconfig
+scons -j$(nproc)
 ```
 
-The `-march=***` is what you are looking for. And the `-mabi=***` is also an important message to configure compiling script.
+Select the XLEN under `RISC-V XLEN`. Configuration regeneration produces
+`rtconfig.h`; the build then emits `rtthread.elf` and `rtthread.bin`. The BSP
+sets `ARCH_RAM_OFFSET=0x80000000` and uses a 4 MiB RV32 or 2 MiB RV64 image
+offset, matching QEMU/OpenSBI's default load addresses without a BSP linker
+script.
 
-Steps to build kernel:
+## Run
 
-1. in `$RTT_ROOT/bsp/qemu-virt64-riscv/rtconfig.py:40`, make sure `-march=***` and `-mabi=***` is identical to your toolchain
-1. if your -march contains characters v/d/f, then: configure kernel by typing `scons --menuconfig` and select `Using RISC-V Vector Extension` / `Enable FPU`
-1. `scons`
+```sh
+./qemu.py
+```
 
-## 3. Execution
+Both XLEN configurations enable user-mode networking and one virtio block disk
+by default. RV64 additionally defaults to AIA (APLIC/IMSIC), NVMe,
+virtio-console, and PCI serial. RV32 defaults to PLIC/ACLINT and legacy
+virtio-mmio; NVMe and the additional consoles are not attached by default.
+Missing qcow2 images are created automatically. Storage emulation is
+intentionally limited to virtio block and NVMe.
 
-It's recommended to clone the latest QEMU release and build it locally.
-Make sure QEMU is ready by typing `qemu-system-riscv64 --version` in your shell.
+With QEMU 10.1 and OpenSBI 1.5.1, RV32 S-mode AIA reaches IMSIC setup but traps
+when accessing `siselect/sireg`. The `-aia` option remains available for testing
+newer emulator and firmware combinations, but it is not the RV32 default.
 
-Using `qemu-nographic.sh` or `qemu-nographic.bat` to start simulation.
+Useful options:
 
-> if your -march contains characters v, using qemu-v-nographic.*
+```sh
+./qemu.py -no-aia
+./qemu.py -no-net -no-nvme
+./qemu.py -nvme -virtio-console -pci-serial
+./qemu.py -pci
+./qemu.py -graphic
+./qemu.py -dumpdtb qemu-virt.dtb
+./qemu.py -dry-run
+```
+
+The QEMU CPU count must match `RT_CPUS_NR` in the kernel configuration. Change
+`RT_CPUS_NR` and rebuild before changing `-smp`; the script rejects a mismatch
+because the kernel does not currently maintain a separate online-CPU mask.
+
+When `ARCH_RISCV_VECTOR` is enabled, the script reads the selected VLEN from
+`rtconfig.h` and configures QEMU accordingly. `-v` can force the default
+128-bit vector configuration for a kernel built without that option.
+
+## Debug
+
+Start QEMU paused and attach GDB:
+
+```sh
+./qemu.py -debug
+riscv64-linux-gnu-gdb rtthread.elf -ex "target remote :1234"
+```
+
+Use a GDB matching the configured XLEN and toolchain when building RV32.

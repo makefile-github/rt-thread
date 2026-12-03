@@ -1,8 +1,8 @@
 menu "Hardware Drivers Config"
 
-config SOC_MCXN947
+config SOC_MCXA153
     bool
-    select SOC_MCXN947_SERIES
+    select SOC_MCXA153_SERIES
     select RT_USING_COMPONENTS_INIT
     select RT_USING_USER_MAIN
     default y
@@ -22,7 +22,7 @@ menu "On-chip Peripheral Drivers"
     menuconfig BSP_USING_UART
         config BSP_USING_UART
             bool "Enable UART"
-            select RT_USING_UART
+            select RT_USING_SERIAL
             default y
 
             if BSP_USING_UART
@@ -101,13 +101,13 @@ menu "On-chip Peripheral Drivers"
         select RT_USING_WDT
         default n
 
-    menuconfig BSP_USING_HWTIMER
-        config BSP_USING_HWTIMER
-            bool "Enable Timer"
-            select RT_USING_HWTIMER
+    menuconfig BSP_USING_CLOCK_TIMER
+        config BSP_USING_CLOCK_TIMER
+            bool "Enable Hardware Timer"
+            select RT_USING_CLOCK_TIME
             default y
 
-            if BSP_USING_HWTIMER
+            if BSP_USING_CLOCK_TIMER
                 config BSP_USING_CTIMER0
                     bool "Enable CIMER0"
                     default y
@@ -116,12 +116,8 @@ menu "On-chip Peripheral Drivers"
                     bool "Enable CIMER1"
                     default n
 
-                config BSP_USING_CTIMER3
-                    bool "Enable CIMER3"
-                    default n
-
-                config BSP_USING_CTIMER4
-                    bool "Enable CIMER4"
+                config BSP_USING_CTIMER2
+                    bool "Enable CIMER2"
                     default n
             endif
 
@@ -129,12 +125,18 @@ menu "On-chip Peripheral Drivers"
         config BSP_USING_PWM
             bool "Enable PWM"
             select RT_USING_PWM
-            default N
+            default n
 
             if BSP_USING_PWM
                 config BSP_USING_PWM0
-                    bool "Enable PWM0"
-                    default N
+                    bool "Enable eFlex PWM0"
+                    default n
+                config BSP_USING_PWM1
+                    bool "Enable eFlex PWM1"
+                    default n
+                config BSP_USING_PWM2
+                    bool "Enable eFlex PWM2"
+                    default n
             endif
 endmenu
 

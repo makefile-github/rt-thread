@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2006-2022, RT-Thread Development Team
+ * Copyright (c) 2006-2024 RT-Thread Development Team
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -9,6 +9,7 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
 #include "ulog.h"
 #include "rthw.h"
 
@@ -28,7 +29,7 @@
 
 /* the number which is max stored line logs */
 #ifndef ULOG_ASYNC_OUTPUT_STORE_LINES
-#define ULOG_ASYNC_OUTPUT_STORE_LINES  (ULOG_ASYNC_OUTPUT_BUF_SIZE * 3 / 2 / 80)
+#define ULOG_ASYNC_OUTPUT_STORE_LINES (ULOG_ASYNC_OUTPUT_BUF_SIZE * 3 / 2 / 80)
 #endif
 
 #ifdef ULOG_USING_COLOR
@@ -36,33 +37,33 @@
  * CSI(Control Sequence Introducer/Initiator) sign
  * more information on https://en.wikipedia.org/wiki/ANSI_escape_code
  */
-#define CSI_START                      "\033["
-#define CSI_END                        "\033[0m"
+#define CSI_START "\033["
+#define CSI_END   "\033[0m"
 /* output log front color */
-#define F_BLACK                        "30m"
-#define F_RED                          "31m"
-#define F_GREEN                        "32m"
-#define F_YELLOW                       "33m"
-#define F_BLUE                         "34m"
-#define F_MAGENTA                      "35m"
-#define F_CYAN                         "36m"
-#define F_WHITE                        "37m"
+#define F_BLACK   "30m"
+#define F_RED     "31m"
+#define F_GREEN   "32m"
+#define F_YELLOW  "33m"
+#define F_BLUE    "34m"
+#define F_MAGENTA "35m"
+#define F_CYAN    "36m"
+#define F_WHITE   "37m"
 
 /* output log default color definition */
 #ifndef ULOG_COLOR_DEBUG
-#define ULOG_COLOR_DEBUG               RT_NULL
+#define ULOG_COLOR_DEBUG RT_NULL
 #endif
 #ifndef ULOG_COLOR_INFO
-#define ULOG_COLOR_INFO                (F_GREEN)
+#define ULOG_COLOR_INFO (F_GREEN)
 #endif
 #ifndef ULOG_COLOR_WARN
-#define ULOG_COLOR_WARN                (F_YELLOW)
+#define ULOG_COLOR_WARN (F_YELLOW)
 #endif
 #ifndef ULOG_COLOR_ERROR
-#define ULOG_COLOR_ERROR               (F_RED)
+#define ULOG_COLOR_ERROR (F_RED)
 #endif
 #ifndef ULOG_COLOR_ASSERT
-#define ULOG_COLOR_ASSERT              (F_MAGENTA)
+#define ULOG_COLOR_ASSERT (F_MAGENTA)
 #endif
 #endif /* ULOG_USING_COLOR */
 
@@ -110,8 +111,7 @@ struct rt_ulog
 
 #ifdef ULOG_OUTPUT_LEVEL
 /* level output info */
-static const char * const level_output_info[] =
-{
+static const char * const level_output_info[] = {
     "A/",
     RT_NULL,
     RT_NULL,
@@ -125,8 +125,7 @@ static const char * const level_output_info[] =
 
 #ifdef ULOG_USING_COLOR
 /* color output info */
-static const char * const color_output_info[] =
-{
+static const char * const color_output_info[] = {
     ULOG_COLOR_ASSERT,
     RT_NULL,
     RT_NULL,
@@ -287,7 +286,7 @@ rt_weak rt_size_t ulog_head_formater(char *log_buf, rt_uint32_t level, const cha
         tm = localtime_r(&t, &tm_tmp);
         /* show the time format MM-DD HH:MM:SS */
         rt_snprintf(log_buf + log_len, ULOG_LINE_BUF_SIZE - log_len, "%02d-%02d %02d:%02d:%02d", tm->tm_mon + 1,
-                tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
+                    tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
         /* check the microseconds support when kernel is startup */
         if (t > 0 && !check_usec_support && rt_thread_self() != RT_NULL)
         {
@@ -298,7 +297,9 @@ rt_weak rt_size_t ulog_head_formater(char *log_buf, rt_uint32_t level, const cha
             check_usec_support = RT_TRUE;
             /* the microseconds is not equal between two gettimeofday calls */
             if (now.tv_usec != old_usec)
+            {
                 usec_is_support = RT_TRUE;
+            }
         }
         if (usec_is_support)
         {
@@ -343,7 +344,6 @@ rt_weak rt_size_t ulog_head_formater(char *log_buf, rt_uint32_t level, const cha
 #ifdef ULOG_OUTPUT_THREAD_NAME
     /* add thread info */
     {
-
 #if defined(ULOG_OUTPUT_TIME) || defined(ULOG_OUTPUT_LEVEL) || defined(ULOG_OUTPUT_TAG)
         log_len += ulog_strcpy(log_len, log_buf + log_len, " ");
 #endif
@@ -401,12 +401,6 @@ rt_weak rt_size_t ulog_tail_formater(char *log_buf, rt_size_t log_len, rt_bool_t
         log_len -= sizeof((char)'\0');
     }
 
-    /* package newline sign */
-    if (newline)
-    {
-        log_len += ulog_strcpy(log_len, log_buf + log_len, ULOG_NEWLINE_SIGN);
-    }
-
 #ifdef ULOG_USING_COLOR
     /* add CSI end sign  */
     if (color_output_info[level])
@@ -415,14 +409,61 @@ rt_weak rt_size_t ulog_tail_formater(char *log_buf, rt_size_t log_len, rt_bool_t
     }
 #endif /* ULOG_USING_COLOR */
 
+    /* package newline sign */
+    if (newline)
+    {
+        log_len += ulog_strcpy(log_len, log_buf + log_len, ULOG_NEWLINE_SIGN);
+    }
+
     /* add string end sign */
     log_buf[log_len] = '\0';
 
     return log_len;
 }
 
+/**
+ * @brief Print a warning message once (best-effort).
+ *
+ * @param[in,out] printed  Pointer to a per-call-site flag used to suppress
+ *                          repeated prints.
+ * @param[in]     msg      Warning message to print.
+ *
+ * @details This helper provides a lightweight, best-effort "print-once"
+ *          mechanism for diagnostic warnings.
+ *
+ *          ulog output may be executed in different contexts (thread or ISR)
+ *          and on single-core or SMP targets. To avoid unsafe blocking,
+ *          excessive latency, or re-entrancy risks in these contexts, this
+ *          function intentionally avoids locks, spinlocks, and atomic CAS.
+ *
+ *          Under extreme multi-thread or SMP contention, it is therefore
+ *          possible that the warning is printed more than once. This behavior
+ *          is acceptable because the message is diagnostic-only and the
+ *          critical logging path must remain lightweight.
+ */
+static void ulog_warn_once(rt_bool_t *printed, const char *msg)
+{
+    if (*printed == RT_FALSE)
+    {
+        /* Set first to reduce re-entrancy and recursive logging. */
+        *printed = RT_TRUE;
+        rt_kprintf("%s", msg);
+    }
+}
+
+/**
+ * @brief Print a "line buffer too small" warning once (best-effort).
+ */
+static void ulog_no_enough_buffer_printf(void)
+{
+    static rt_bool_t warned_line_buf = RT_FALSE;
+    ulog_warn_once(&warned_line_buf,
+                   "Warning: There is not enough buffer to output the log,"
+                   " please increase the ULOG_LINE_BUF_SIZE option.\n");
+}
+
 rt_weak rt_size_t ulog_formater(char *log_buf, rt_uint32_t level, const char *tag, rt_bool_t newline,
-        const char *format, va_list args)
+                                const char *format, va_list args)
 {
     /* the caller has locker, so it can use static variable for reduce stack usage */
     static rt_size_t log_len;
@@ -444,6 +485,7 @@ rt_weak rt_size_t ulog_formater(char *log_buf, rt_uint32_t level, const char *ta
     {
         /* using max length */
         log_len = ULOG_LINE_BUF_SIZE;
+        ulog_no_enough_buffer_printf();
     }
     /* log tail */
     return ulog_tail_formater(log_buf, log_len, newline, level);
@@ -451,7 +493,7 @@ rt_weak rt_size_t ulog_formater(char *log_buf, rt_uint32_t level, const char *ta
 
 rt_weak rt_size_t ulog_hex_formater(char *log_buf, const char *tag, const rt_uint8_t *buf, rt_size_t size, rt_size_t width, rt_base_t addr)
 {
-#define __is_print(ch)       ((unsigned int)((ch) - ' ') < 127u - ' ')
+#define __is_print(ch) ((unsigned int)((ch) - ' ') < 127u - ' ')
     /* the caller has locker, so it can use static variable for reduce stack usage */
     static rt_size_t log_len, j;
     static int fmt_result;
@@ -472,6 +514,7 @@ rt_weak rt_size_t ulog_hex_formater(char *log_buf, const char *tag, const rt_uin
     else
     {
         log_len = ULOG_LINE_BUF_SIZE;
+        ulog_no_enough_buffer_printf();
     }
     /* dump hex */
     for (j = 0; j < width; j++)
@@ -507,7 +550,9 @@ static void ulog_output_to_all_backend(rt_uint32_t level, const char *tag, rt_bo
     ulog_backend_t backend;
 
     if (!ulog.init_ok)
+    {
         return;
+    }
 
     /* if there is no backend */
     if (!rt_slist_first(&ulog.backend_list))
@@ -524,14 +569,14 @@ static void ulog_output_to_all_backend(rt_uint32_t level, const char *tag, rt_bo
         {
             continue;
         }
-#if !defined(ULOG_USING_COLOR) || defined(ULOG_USING_SYSLOG)
-        backend->output(backend, level, tag, is_raw, log, len);
-#else
         if (backend->filter && backend->filter(backend, level, tag, is_raw, log, len) == RT_FALSE)
         {
             /* backend's filter is not match, so skip output */
             continue;
         }
+#if !defined(ULOG_USING_COLOR) || defined(ULOG_USING_SYSLOG)
+        backend->output(backend, level, tag, is_raw, log, len);
+#else
         if (backend->support_color || is_raw)
         {
             backend->output(backend, level, tag, is_raw, log, len);
@@ -543,7 +588,9 @@ static void ulog_output_to_all_backend(rt_uint32_t level, const char *tag, rt_bo
             const char *output_log = log;
 
             if (color_output_info[level] != RT_NULL)
+            {
                 color_info_len = rt_strlen(color_output_info[level]);
+            }
 
             if (color_info_len)
             {
@@ -574,7 +621,7 @@ static void do_output(rt_uint32_t level, const char *tag, rt_bool_t is_raw, cons
             if (log_blk)
             {
                 /* package the log frame */
-                log_frame = (ulog_frame_t) log_blk->buf;
+                log_frame = (ulog_frame_t)log_blk->buf;
                 log_frame->magic = ULOG_FRAME_MAGIC;
                 log_frame->is_raw = is_raw;
                 log_frame->level = level;
@@ -590,21 +637,29 @@ static void do_output(rt_uint32_t level, const char *tag, rt_bool_t is_raw, cons
             }
             else
             {
-                static rt_bool_t already_output = RT_FALSE;
-                if (already_output == RT_FALSE)
-                {
-                    rt_kprintf("Warning: There is no enough buffer for saving async log,"
-                            " please increase the ULOG_ASYNC_OUTPUT_BUF_SIZE option.\n");
-                    already_output = RT_TRUE;
-                }
+                static rt_bool_t warned_async_log_buf = RT_FALSE;
+                ulog_warn_once(&warned_async_log_buf,
+                               "Warning: There is not enough buffer for saving async log,"
+                               " please increase the ULOG_ASYNC_OUTPUT_BUF_SIZE option.\n");
             }
         }
         else if (ulog.async_rb)
         {
             /* log_buf_size contain the tail \0, which will lead discard follow char, so only put log_buf_size -1  */
-            rt_ringbuffer_put(ulog.async_rb, (const rt_uint8_t *)log_buf, (rt_uint16_t)log_buf_size - 1);
-            /* send a notice */
-            rt_sem_release(&ulog.async_notice);
+            rt_size_t req_len = (rt_size_t)log_buf_size - 1;
+            rt_size_t put_len = rt_ringbuffer_put(ulog.async_rb, (const rt_uint8_t *)log_buf, (rt_uint32_t)req_len);
+            /* send a notice after writing data */
+            if (put_len > 0)
+            {
+                rt_sem_release(&ulog.async_notice);
+            }
+            if (put_len < req_len)
+            {
+                static rt_bool_t warned_async_raw_partial = RT_FALSE;
+                ulog_warn_once(&warned_async_raw_partial,
+                               "Warning: There is not enough buffer for saving async raw log,"
+                               " please increase the ULOG_ASYNC_OUTPUT_BUF_SIZE option.\n");
+            }
         }
 
         return;
@@ -621,8 +676,8 @@ static void do_output(rt_uint32_t level, const char *tag, rt_bool_t is_raw, cons
 #ifdef ULOG_BACKEND_USING_CONSOLE
         /* We can't ensure that all backends support ISR context output.
          * So only using rt_kprintf when context is ISR */
-        extern void ulog_console_backend_output(struct ulog_backend *backend, rt_uint32_t level, const char *tag,
-                rt_bool_t is_raw, const char *log, rt_size_t len);
+        extern void ulog_console_backend_output(struct ulog_backend * backend, rt_uint32_t level, const char *tag,
+                                                rt_bool_t is_raw, const char *log, rt_size_t len);
         ulog_console_backend_output(RT_NULL, level, tag, is_raw, log_buf, log_len);
 #endif /* ULOG_BACKEND_USING_CONSOLE */
     }
@@ -641,10 +696,13 @@ static void do_output(rt_uint32_t level, const char *tag, rt_bool_t is_raw, cons
  * @param format output format
  * @param args variable argument list
  */
+/* guard against recursive logging from a synchronous backend, shared by all
+ * the output paths so that the context path behaves the same way */
+static rt_bool_t ulog_voutput_recursion = RT_FALSE;
+
 void ulog_voutput(rt_uint32_t level, const char *tag, rt_bool_t newline, const rt_uint8_t *hex_buf, rt_size_t hex_size,
-        rt_size_t hex_width, rt_base_t hex_addr, const char *format, va_list args)
+                  rt_size_t hex_width, rt_base_t hex_addr, const char *format, va_list args)
 {
-    static rt_bool_t ulog_voutput_recursion = RT_FALSE;
     char *log_buf = RT_NULL;
     static rt_size_t log_len = 0;
 
@@ -669,8 +727,7 @@ void ulog_voutput(rt_uint32_t level, const char *tag, rt_bool_t newline, const r
         return;
     }
 #else
-    if (((LOG_MASK(LOG_PRI(level)) & ulog.filter.level) == 0)
-            || ((LOG_MASK(LOG_PRI(level)) & ulog_tag_lvl_filter_get(tag)) == 0))
+    if (((LOG_MASK(LOG_PRI(level)) & ulog.filter.level) == 0) || ((LOG_MASK(LOG_PRI(level)) & ulog_tag_lvl_filter_get(tag)) == 0))
     {
         return;
     }
@@ -764,6 +821,306 @@ void ulog_output(rt_uint32_t level, const char *tag, rt_bool_t newline, const ch
 }
 
 /**
+ * get the file name part of a path
+ *
+ * Only the last component is kept, so that a long build path cannot eat the
+ * whole context prefix.
+ *
+ * @param path path
+ *
+ * @return pointer to the file name part
+ */
+static const char *ulog_basename(const char *path)
+{
+    const char *base = path;
+
+    while (*path != '\0')
+    {
+        if ((*path == '/') || (*path == '\\'))
+        {
+            base = path + 1;
+        }
+        path++;
+    }
+
+    return base;
+}
+
+/**
+ * format the calling context prefix
+ *
+ * writes "[file:line func()] " into the given buffer. The line number and the
+ * function name are reserved first, so that a long file name can never
+ * truncate them; when the buffer is too small they are omitted instead of
+ * being printed truncated.
+ *
+ * @param buf buffer to write to
+ * @param size size of the buffer
+ * @param file file name, can be RT_NULL
+ * @param func function name, can be RT_NULL
+ * @param line line number, 0 means not enabled
+ *
+ * @return length written, 0 means nothing was written
+ */
+static rt_size_t ulog_ctx_formater(char *buf, rt_size_t size, const char *file, const char *func, rt_int32_t line)
+{
+    rt_size_t pos = 0;
+    rt_size_t reserved = 0;
+    rt_size_t room;
+    int n;
+
+    if (size < 8)
+    {
+        return 0;
+    }
+
+    /* reserve the space needed by the line number and the function name
+     * first, so that they are never truncated by a long file name */
+    if (line > 0)
+    {
+        reserved += 12; /* ':' plus up to 10 digits */
+    }
+    if (func != RT_NULL)
+    {
+        reserved += rt_strlen(func) + 4; /* " (" and ")" */
+    }
+
+    buf[pos++] = '[';
+
+    /* file name, written only when the line number and the function name
+     * still fit after it */
+    if ((file != RT_NULL) && (size - pos > reserved + 3))
+    {
+        file = ulog_basename(file);
+        room = size - pos - reserved - 3; /* keep room for "] " and "\0" */
+        n = rt_snprintf(buf + pos, room, "%s", file);
+        if (n > 0)
+        {
+            pos += ((rt_size_t)n < room) ? (rt_size_t)n : (room - 1);
+        }
+    }
+
+    /* line number, emitted only when the complete number fits, so that a
+     * truncated number is never printed */
+    if ((line > 0) && (size - pos > 4))
+    {
+        char line_buf[16];
+
+        n = rt_snprintf(line_buf, sizeof(line_buf), ":%d", line);
+        if ((n > 0) && (n < (int)sizeof(line_buf)) && (size - pos - 3 >= (rt_size_t)n))
+        {
+            rt_memcpy(buf + pos, line_buf, (rt_size_t)n);
+            pos += (rt_size_t)n;
+        }
+    }
+
+    /* function name, emitted only when the complete name fits */
+    if ((func != RT_NULL) && (size - pos > 4))
+    {
+        room = size - pos - 3;
+
+        if (room >= rt_strlen(func) + 5) /* " " + func + "()" + "\0" */
+        {
+            n = rt_snprintf(buf + pos, room, " %s()", func);
+            if (n > 0)
+            {
+                pos += (rt_size_t)n;
+            }
+        }
+    }
+
+    buf[pos++] = ']';
+    buf[pos++] = ' ';
+
+    return pos;
+}
+
+/**
+ * voutput the log with calling context, reusing the thread or ISR log buffer
+ *
+ * The context prefix and the message are written into the existing log buffer
+ * while the output is locked, so this path needs no extra buffer on the
+ * caller stack.
+ *
+ * @param level level
+ * @param tag tag
+ * @param newline has newline
+ * @param file file name, can be RT_NULL
+ * @param func function name, can be RT_NULL
+ * @param line line number, 0 means not enabled
+ * @param format output format
+ * @param args args
+ */
+static void ulog_voutput_ctx(rt_uint32_t level, const char *tag, rt_bool_t newline, const char *file,
+                             const char *func, rt_int32_t line, const char *format, va_list args)
+{
+    char *log_buf = RT_NULL;
+    static rt_size_t log_len = 0;
+    rt_size_t ctx_size = 0;
+    int fmt_result;
+
+    RT_ASSERT(tag);
+    RT_ASSERT(format);
+#ifndef ULOG_USING_SYSLOG
+    RT_ASSERT(level <= LOG_LVL_DBG);
+#else
+    RT_ASSERT(LOG_PRI(level) <= LOG_DEBUG);
+#endif /* ULOG_USING_SYSLOG */
+
+    if (!ulog.init_ok)
+    {
+        return;
+    }
+
+#ifdef ULOG_USING_FILTER
+    /* the runtime filters run before any formatting, so a dropped log does not
+     * scan the format string or convert any argument */
+#ifndef ULOG_USING_SYSLOG
+    if ((level > ulog.filter.level) || (level > ulog_tag_lvl_filter_get(tag)))
+    {
+        return;
+    }
+#else
+    if (((LOG_MASK(LOG_PRI(level)) & ulog.filter.level) == 0) ||
+        ((LOG_MASK(LOG_PRI(level)) & ulog_tag_lvl_filter_get(tag)) == 0))
+    {
+        return;
+    }
+#endif /* ULOG_USING_SYSLOG */
+    else if (!rt_strstr(tag, ulog.filter.tag))
+    {
+        return;
+    }
+#endif /* ULOG_USING_FILTER */
+
+    /* get log buffer */
+    log_buf = get_log_buf();
+
+    /* lock output */
+    output_lock();
+
+    if (ulog_voutput_recursion == RT_TRUE)
+    {
+        /* a synchronous backend is logging again: format into a static buffer
+         * as wide as the console buffer and print it directly, so that the
+         * va_list is never handed to rt_kprintf() as an ordinary argument.
+         * The buffer follows RT_CONSOLEBUF_SIZE, not ULOG_LINE_BUF_SIZE: the
+         * message is going to the console, and it must not be cut by the ulog
+         * line buffer before rt_kprintf() gets a chance to print it. */
+#ifdef RT_CONSOLEBUF_SIZE
+        static char recursion_buf[RT_CONSOLEBUF_SIZE];
+#else
+        static char recursion_buf[ULOG_LINE_BUF_SIZE];
+#endif
+
+        rt_vsnprintf(recursion_buf, sizeof(recursion_buf), format, args);
+        rt_kprintf("%s", recursion_buf);
+
+        if (newline == RT_TRUE)
+        {
+            rt_kprintf(ULOG_NEWLINE_SIGN);
+        }
+
+        output_unlock();
+        return;
+    }
+
+    ulog_voutput_recursion = RT_TRUE;
+
+    /* log head */
+    log_len = ulog_head_formater(log_buf, level, tag);
+    /* calling context prefix, e.g. "[ulog.c:42 app_entry()] ". At most half of
+     * the remaining space is given to the prefix, so that the message always
+     * keeps the same amount of room and a long file name cannot hide it; when
+     * the space is really tight the line number still gets its 12 bytes */
+    ctx_size = (ULOG_LINE_BUF_SIZE - log_len) / 2;
+    if ((ctx_size < 12) && ((ULOG_LINE_BUF_SIZE - log_len) >= 12))
+    {
+        ctx_size = 12;
+    }
+    log_len += ulog_ctx_formater(log_buf + log_len, ctx_size, file, func, line);
+    /* log content */
+    fmt_result = rt_vsnprintf(log_buf + log_len, ULOG_LINE_BUF_SIZE - log_len, format, args);
+    /* calculate log length; the complete byte count is kept so that a message
+     * with an embedded NUL still reaches the backend in full */
+    if ((fmt_result > -1) && (log_len + fmt_result <= ULOG_LINE_BUF_SIZE))
+    {
+        log_len += fmt_result;
+    }
+    else
+    {
+        log_len = ULOG_LINE_BUF_SIZE;
+        ulog_no_enough_buffer_printf();
+    }
+    /* log tail */
+    log_len = ulog_tail_formater(log_buf, log_len, newline, level);
+
+#ifdef ULOG_USING_FILTER
+    /* keyword filter */
+    if (ulog.filter.keyword[0] != '\0')
+    {
+        log_buf[log_len] = '\0';
+
+        if (!rt_strstr(log_buf, ulog.filter.keyword))
+        {
+            ulog_voutput_recursion = RT_FALSE;
+            output_unlock();
+            return;
+        }
+    }
+#endif /* ULOG_USING_FILTER */
+
+    /* do log output */
+    do_output(level, tag, RT_FALSE, log_buf, log_len);
+
+    ulog_voutput_recursion = RT_FALSE;
+
+    /* unlock output */
+    output_unlock();
+}
+
+/**
+ * output the log with calling context (file name / function name / line number)
+ *
+ * @param level level
+ * @param tag tag
+ * @param file file name, can be RT_NULL
+ * @param func function name, can be RT_NULL
+ * @param line line number, 0 means not enabled
+ * @param newline has newline
+ * @param format output format
+ * @param ... args
+ */
+void ulog_output_ctx(rt_uint32_t level, const char *tag, const char *file, const char *func, rt_int32_t line,
+                     rt_bool_t newline, const char *format, ...)
+{
+    va_list args;
+
+    RT_ASSERT(tag);
+    RT_ASSERT(format);
+
+    va_start(args, format);
+
+#ifdef ULOG_USING_SYSLOG
+    /* syslog mode owns the record format, so the public entry keeps using the
+     * plain path and never emits a record without the syslog head */
+    ulog_voutput(level, tag, newline, RT_NULL, 0, 0, 0, format, args);
+#else
+    if ((file == RT_NULL) && (func == RT_NULL) && (line <= 0))
+    {
+        /* no context available, keep the original path with zero overhead */
+        ulog_voutput(level, tag, newline, RT_NULL, 0, 0, 0, format, args);
+    }
+    else
+    {
+        ulog_voutput_ctx(level, tag, newline, file, func, line, format, args);
+    }
+#endif /* ULOG_USING_SYSLOG */
+
+    va_end(args);
+}
+
+/**
  * output RAW string format log
  *
  * @param format output format
@@ -834,9 +1191,13 @@ void ulog_hexdump(const char *tag, rt_size_t width, const rt_uint8_t *buf, rt_si
     for (i = 0; i < size; i += width, buf += width)
     {
         if (i + width > size)
+        {
             len = size - i;
+        }
         else
+        {
             len = width;
+        }
         ulog_voutput(LOG_LVL_DBG, tag, RT_TRUE, buf, len, width, i, RT_NULL, args);
     }
 
@@ -863,10 +1224,14 @@ int ulog_be_lvl_filter_set(const char *be_name, rt_uint32_t level)
     int result = RT_EOK;
 
     if (level > LOG_FILTER_LVL_ALL)
+    {
         return -RT_EINVAL;
+    }
 
     if (!ulog.init_ok)
+    {
         return result;
+    }
 
     for (node = rt_slist_first(&ulog.backend_list); node; node = rt_slist_next(node))
     {
@@ -908,10 +1273,14 @@ int ulog_tag_lvl_filter_set(const char *tag, rt_uint32_t level)
     int result = RT_EOK;
 
     if (level > LOG_FILTER_LVL_ALL)
+    {
         return -RT_EINVAL;
+    }
 
     if (!ulog.init_ok)
+    {
         return result;
+    }
 
     /* lock output */
     output_lock();
@@ -952,7 +1321,7 @@ int ulog_tag_lvl_filter_set(const char *tag, rt_uint32_t level)
             tag_lvl = (ulog_tag_lvl_filter_t)rt_malloc(sizeof(struct ulog_tag_lvl_filter));
             if (tag_lvl)
             {
-                rt_memset(tag_lvl->tag, 0 , sizeof(tag_lvl->tag));
+                rt_memset(tag_lvl->tag, 0, sizeof(tag_lvl->tag));
                 rt_strncpy(tag_lvl->tag, tag, ULOG_FILTER_TAG_MAX_LEN);
                 tag_lvl->level = level;
                 rt_slist_append(ulog_tag_lvl_list_get(), &tag_lvl->list);
@@ -984,7 +1353,9 @@ rt_uint32_t ulog_tag_lvl_filter_get(const char *tag)
     rt_uint32_t level = LOG_FILTER_LVL_ALL;
 
     if (!ulog.init_ok)
+    {
         return level;
+    }
 
     /* lock output */
     output_lock();
@@ -1084,7 +1455,7 @@ const char *ulog_global_filter_kw_get(void)
     return ulog.filter.keyword;
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(ULOG_USING_FINSH_CMD)
 #include <finsh.h>
 
 static void _print_lvl_info(void)
@@ -1252,16 +1623,33 @@ static void ulog_filter(uint8_t argc, char **argv)
 #else
             rt_kprintf("%d\n", tag_lvl->level);
 #endif
-
         }
         /* unlock output */
         output_unlock();
     }
 }
 MSH_CMD_EXPORT(ulog_filter, Show ulog filter settings);
-#endif /* RT_USING_FINSH */
+#endif /* RT_USING_FINSH && ULOG_USING_FINSH_CMD */
 #endif /* ULOG_USING_FILTER */
 
+/**
+ * @brief register the backend device into the ulog.
+ *
+ * @param backend Backend device handle, a pointer to a "struct ulog_backend" obj.
+ * @param name Backend device name.
+ * @param support_color Whether it supports color logs.
+ * @return rt_err_t - return 0 on success.
+ *
+ * @note - This function is used to register the backend device into the ulog,
+ *       ensuring that the function members in the backend device structure are set before registration.
+ *       - about struct ulog_backend:
+ *        1. The name and support_color properties can be passed in through the ulog_backend_register() function.
+ *        2. output is the back-end specific output function, and all backends must implement the interface.
+ *        3. init/deinit is optional, init is called at register, and deinit is called at unregister or ulog_deinit.
+ *        4. flush is also optional, and some internal output cached backends need to implement this interface.
+ *           For example, some file systems with RAM cache. The flush of the backend is usually called by
+ *           ulog_flush in the case of an exception such as assertion or hardfault.
+ */
 rt_err_t ulog_backend_register(ulog_backend_t backend, const char *name, rt_bool_t support_color)
 {
     rt_base_t level;
@@ -1287,6 +1675,13 @@ rt_err_t ulog_backend_register(ulog_backend_t backend, const char *name, rt_bool
     return RT_EOK;
 }
 
+/**
+ * @brief unregister a backend device that has already been registered.
+ *
+ * @param backend Backend device handle
+ * @return rt_err_t - return 0 on success.
+ * @note deinit function will be called at unregister.
+ */
 rt_err_t ulog_backend_unregister(ulog_backend_t backend)
 {
     rt_base_t level;
@@ -1359,12 +1754,12 @@ void ulog_async_output(void)
 
     while ((log_blk = rt_rbb_blk_get(ulog.async_rbb)) != RT_NULL)
     {
-        log_frame = (ulog_frame_t) log_blk->buf;
+        log_frame = (ulog_frame_t)log_blk->buf;
         if (log_frame->magic == ULOG_FRAME_MAGIC)
         {
             /* output to all backends */
             ulog_output_to_all_backend(log_frame->level, log_frame->tag, log_frame->is_raw, log_frame->log,
-                    log_frame->log_len);
+                                       log_frame->log_len);
         }
         rt_rbb_blk_free(ulog.async_rbb, log_blk);
     }
@@ -1403,7 +1798,6 @@ void ulog_async_output_enabled(rt_bool_t enabled)
  */
 rt_err_t ulog_async_waiting_log(rt_int32_t time)
 {
-    rt_sem_control(&ulog.async_notice, RT_IPC_CMD_RESET, RT_NULL);
     return rt_sem_take(&ulog.async_notice, time);
 }
 
@@ -1443,7 +1837,9 @@ void ulog_flush(void)
     ulog_backend_t backend;
 
     if (!ulog.init_ok)
+    {
         return;
+    }
 
 #ifdef ULOG_USING_ASYNC_OUTPUT
     ulog_async_output();
@@ -1460,10 +1856,20 @@ void ulog_flush(void)
     }
 }
 
+/**
+ * @brief ulog initialization
+ *
+ * @return int return 0 on success, return -5 when failed of insufficient memory.
+ *
+ * @note This function must be called to complete ulog initialization before using ulog.
+ *       This function will also be called automatically if component auto-initialization is turned on.
+ */
 int ulog_init(void)
 {
     if (ulog.init_ok)
+    {
         return 0;
+    }
 
     rt_mutex_init(&ulog.output_locker, "ulog", RT_IPC_FLAG_PRIO);
     ulog.output_lock_enabled = RT_TRUE;
@@ -1485,6 +1891,12 @@ int ulog_init(void)
         return -RT_ENOMEM;
     }
     rt_sem_init(&ulog.async_notice, "ulog", 0, RT_IPC_FLAG_FIFO);
+    /*
+     * Use binary-semaphore semantics for async_notice.
+     * This relies on ulog_async_output() draining all pending logs in one wakeup,
+     * so coalescing multiple notices will not lose log data.
+     */
+    rt_sem_control(&ulog.async_notice, RT_IPC_CMD_SET_VLIMIT, (void *)1);
 #endif /* ULOG_USING_ASYNC_OUTPUT */
 
 #ifdef ULOG_USING_FILTER
@@ -1504,7 +1916,7 @@ int ulog_async_init(void)
     {
         /* async output thread */
         ulog.async_th = rt_thread_create("ulog_async", async_output_thread_entry, &ulog, ULOG_ASYNC_OUTPUT_THREAD_STACK,
-                ULOG_ASYNC_OUTPUT_THREAD_PRIORITY, 20);
+                                         ULOG_ASYNC_OUTPUT_THREAD_PRIORITY, 20);
         if (ulog.async_th == RT_NULL)
         {
             rt_kprintf("Error: ulog init failed! No memory for async output thread.\n");
@@ -1518,13 +1930,20 @@ int ulog_async_init(void)
 INIT_PREV_EXPORT(ulog_async_init);
 #endif /* ULOG_USING_ASYNC_OUTPUT */
 
+/**
+ * @brief ulog deinitialization
+ *
+ * @note This deinit release resource can be executed when ulog is no longer used.
+ */
 void ulog_deinit(void)
 {
     rt_slist_t *node;
     ulog_backend_t backend;
 
     if (!ulog.init_ok)
+    {
         return;
+    }
 
     /* deinit all backends */
     for (node = rt_slist_first(&ulog.backend_list); node; node = rt_slist_next(node))
@@ -1554,7 +1973,9 @@ void ulog_deinit(void)
     rt_rbb_destroy(ulog.async_rbb);
     rt_thread_delete(ulog.async_th);
     if (ulog.async_rb)
+    {
         rt_ringbuffer_destroy(ulog.async_rb);
+    }
 #endif
 
     ulog.init_ok = RT_FALSE;

@@ -67,6 +67,14 @@
 
 本 BSP 为开发者提供 MDK5 和 IAR 工程，并且支持 GCC 开发环境。下面以 MDK5 开发环境为例，介绍如何将系统运行起来。
 
+**请注意！！！**
+
+在执行编译工作前请先打开ENV执行以下指令（该指令用于拉取必要的HAL库及CMSIS库，否则无法通过编译）：
+
+```bash
+pkgs --update
+```
+
 #### 硬件连接
 
 使用数据线连接开发板到 PC，打开电源开关。
@@ -104,6 +112,16 @@ msh >
 4. 输入`scons --target=mdk5/iar` 命令重新生成工程。
 
 本章节更多详细的介绍请参考 [STM32 系列 BSP 外设驱动使用教程](../docs/STM32系列BSP外设驱动使用教程.md)。
+
+### 启用设备模型（DM）
+
+本 BSP 通过 `RT_USING_DM` 在设备模型驱动和传统 BSP 驱动之间进行选择。启用 DM 后，GPIO 和 EXTI 使用设备树描述，传统的 STM32 GPIO 驱动不会参与构建。
+
+1. 在当前 BSP 目录执行 `scons --menuconfig`。
+2. 进入 `Device Drivers`，选中 `Enable device driver model with device tree`。
+3. 保存配置后执行 `scons -jN` 构建 GCC 工程。
+
+BSP 会随 `RT_USING_DM` 自动选择 OFW、内置 FDT、PIC、NVIC 和 PIN 框架，并使用 `board/dts/stm32f407-rt-spark.dts`。构建过程会生成并嵌入 DTB。
 
 ## 注意事项
 

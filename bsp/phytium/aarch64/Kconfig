@@ -9,6 +9,7 @@ PKGS_DIR := packages
 source "$(RTT_DIR)/Kconfig"
 osource "$PKGS_DIR/Kconfig"
 source "$(BSP_DIR)/../libraries/drivers/Kconfig"
+source "$(BSP_DIR)/../libraries/system_example/Kconfig"
 
 config BSP_USING_GIC
     bool
@@ -26,6 +27,7 @@ config PHYTIUM_ARCH_AARCH64
     select RT_USING_CACHE
     select TARGET_ARMV8_AARCH64
     select ARCH_ARM_BOOTWITH_FLUSH_CACHE
+    select ARCH_USING_IRQ_CTX_LIST
     select RT_USING_HW_ATOMIC
     default y
     
@@ -60,6 +62,9 @@ menu "Standalone Setting"
     source "$(SDK_DIR)/soc/soc.kconfig"
     source "$(BSP_DIR)/../board/board.kconfig"
     source "$(SDK_DIR)/common/common.kconfig"
-
+    source "$(SDK_DIR)/third-party/openamp/ports/Kconfig"
 endmenu
 
+config KERNEL_ASPACE_START
+    hex
+    default 0x1000

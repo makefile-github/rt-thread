@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2006-2023, RT-Thread Development Team
+ * Copyright (c) 2006-2024, RT-Thread Development Team
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -7,6 +7,7 @@
  * Date           Author        Notes
  * 2012-04-25     weety         first version
  * 2021-04-20     RiceChen      added support for bus control api
+ * 2024-06-23     wdfk-prog     Add max_hz setting
  */
 
 #include <rtdevice.h>
@@ -24,7 +25,7 @@ rt_err_t rt_i2c_bus_device_register(struct rt_i2c_bus_device *bus,
 {
     rt_err_t res = RT_EOK;
 
-    rt_mutex_init(&bus->lock, "i2c_bus_lock", RT_IPC_FLAG_PRIO);
+    rt_mutex_init(&bus->lock, "i2c_lock", RT_IPC_FLAG_PRIO);
 
     if (bus->timeout == 0) bus->timeout = RT_TICK_PER_SECOND;
 
@@ -99,18 +100,57 @@ rt_err_t rt_i2c_control(struct rt_i2c_bus_device *bus,
                         int                       cmd,
                         void                      *args)
 {
-    rt_err_t ret;
+    rt_err_t ret = RT_EOK;
+    rt_err_t err;
 
-    if(bus->ops->i2c_bus_control)
+    /* Serialize configuration changes with transfers on this bus. */
+    err = rt_mutex_take(&bus->lock, RT_WAITING_FOREVER);
+    if (err != RT_EOK)
     {
-        ret = bus->ops->i2c_bus_control(bus, cmd, args);
-        return ret;
+        return err;
     }
-    else
+
+    switch (cmd)
     {
-        LOG_E("I2C bus operation not supported");
-        return -RT_EINVAL;
+        case RT_I2C_CTRL_SET_MAX_HZ:
+        {
+            if (args == RT_NULL)
+            {
+                ret = -RT_ERROR;
+                break;
+            }
+
+            rt_uint32_t max_hz = *(rt_uint32_t *)args;
+            if(max_hz > 0)
+            {
+                bus->config.max_hz = max_hz;
+            }
+            else
+            {
+                ret = -RT_ERROR;
+            }
+            break;
+        }
+        default:
+        {
+            if(bus->ops->i2c_bus_control)
+            {
+                ret = bus->ops->i2c_bus_control(bus, cmd, args);
+            }
+            else
+            {
+                LOG_E("I2C bus operation not supported");
+                ret = -RT_EINVAL;
+            }
+            break;
+        }
     }
+    err = rt_mutex_release(&bus->lock);
+    if (err != RT_EOK)
+    {
+        return err;
+    }
+    return ret;
 }
 
 rt_ssize_t rt_i2c_master_send(struct rt_i2c_bus_device *bus,

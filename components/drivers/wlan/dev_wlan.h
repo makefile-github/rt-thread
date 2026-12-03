@@ -6,6 +6,9 @@
  * Change Logs:
  * Date           Author       Notes
  * 2018-08-03     tyx          the first version
+ * 2024-12-25     Evlers       add get_info api for more new sta information
+ * 2025-01-04     Evlers       add ap_get_info api for more ap information
+ * 2026-08-11     Kai          add WPA3 security modes
  */
 
 #ifndef __DEV_WLAN_DEVICE_H__
@@ -14,6 +17,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define RT_WLAN_DEV_VERSION   0x10001   /* 1.0.1 */
 
 typedef enum
 {
@@ -34,6 +39,8 @@ typedef enum
     RT_WLAN_CMD_AP_DEAUTH,
     RT_WLAN_CMD_SCAN_STOP,
     RT_WLAN_CMD_GET_RSSI,          /* get sensitivity (dBm) */
+    RT_WLAN_CMD_GET_INFO,          /* get information (rssi, channel, datarate.) */
+    RT_WLAN_CMD_AP_GET_INFO,       /* get ap information (bssid, security, channel.) */
     RT_WLAN_CMD_SET_POWERSAVE,
     RT_WLAN_CMD_GET_POWERSAVE,
     RT_WLAN_CMD_CFG_PROMISC,       /* start/stop minitor */
@@ -65,14 +72,19 @@ typedef enum
     RT_WLAN_DEV_EVT_MAX,
 } rt_wlan_dev_event_t;
 
-#define SHARED_ENABLED  0x00008000
-#define WPA_SECURITY    0x00200000
-#define WPA2_SECURITY   0x00400000
-#define WPS_ENABLED     0x10000000
-#define WEP_ENABLED     0x0001
-#define TKIP_ENABLED    0x0002
-#define AES_ENABLED     0x0004
-#define WSEC_SWFLAG     0x0008
+#define SHARED_ENABLED      0x00008000
+#define WAPI_ENABLED        0x00020000
+#define OWE_ENABLED         0x00040000
+#define ENTERPRISE_ENABLED  0x00080000
+#define DPP_ENABLED         0x00100000
+#define WPA_SECURITY        0x00200000
+#define WPA2_SECURITY       0x00400000
+#define WPA3_SECURITY       0x00800000
+#define WPS_ENABLED         0x10000000
+#define WEP_ENABLED         0x0001
+#define TKIP_ENABLED        0x0002
+#define AES_ENABLED         0x0004
+#define WSEC_SWFLAG         0x0008
 
 #define RT_WLAN_FLAG_STA_ONLY    (0x1 << 0)
 #define RT_WLAN_FLAG_AP_ONLY     (0x1 << 1)
@@ -106,9 +118,19 @@ typedef enum
     SECURITY_WPA2_AES_PSK   = (WPA2_SECURITY | AES_ENABLED),                    /* WPA2 Security with AES                  */
     SECURITY_WPA2_TKIP_PSK  = (WPA2_SECURITY | TKIP_ENABLED),                   /* WPA2 Security with TKIP                 */
     SECURITY_WPA2_MIXED_PSK = (WPA2_SECURITY | AES_ENABLED | TKIP_ENABLED),     /* WPA2 Security with AES & TKIP           */
+    SECURITY_WPA3_AES_PSK   = (WPA3_SECURITY | AES_ENABLED),                    /* WPA3 Security with AES (SAE)            */
+    SECURITY_WPA2_WPA3_PSK  = (WPA2_SECURITY | WPA3_SECURITY | AES_ENABLED),    /* WPA2/WPA3 mixed Security with AES       */
+    SECURITY_WPA_ENTERPRISE = (WPA_SECURITY  | ENTERPRISE_ENABLED),             /* WPA Security with 802.1X                */
+    SECURITY_WPA2_ENTERPRISE = (WPA2_SECURITY | ENTERPRISE_ENABLED),            /* WPA2 Security with 802.1X               */
+    SECURITY_WPA3_ENTERPRISE = (WPA3_SECURITY | ENTERPRISE_ENABLED),            /* WPA3 Security with 802.1X               */
+    SECURITY_WPA2_WPA3_ENTERPRISE = (WPA2_SECURITY | WPA3_SECURITY | ENTERPRISE_ENABLED), /* WPA2/WPA3 mixed with 802.1X    */
+    SECURITY_WPA3_ENT_192   = (WPA3_SECURITY | ENTERPRISE_ENABLED | AES_ENABLED), /* WPA3 Enterprise 192-bit (Suite B)     */
+    SECURITY_WAPI_PSK       = (WAPI_ENABLED | AES_ENABLED),                     /* WAPI Security with AES                 */
+    SECURITY_OWE            = OWE_ENABLED,                                      /* OWE (Enhanced Open)                    */
+    SECURITY_DPP            = DPP_ENABLED,                                      /* WPA3 Device Provisioning Protocol      */
     SECURITY_WPS_OPEN       = WPS_ENABLED,                                      /* WPS with open security                  */
     SECURITY_WPS_SECURE     = (WPS_ENABLED | AES_ENABLED),                      /* WPS with AES security                   */
-    SECURITY_UNKNOWN        = -1,                                               /* May be returned by scan function if security is unknown.
+    SECURITY_UNKNOWN        = 0xffffffff,                                       /* May be returned by scan function if security is unknown.
                                                                                     Do not pass this to the join function! */
 } rt_wlan_security_t;
 
@@ -497,6 +519,8 @@ struct rt_wlan_dev_ops
     rt_err_t (*wlan_ap_deauth)(struct rt_wlan_device *wlan, rt_uint8_t mac[]);
     rt_err_t (*wlan_scan_stop)(struct rt_wlan_device *wlan);
     int (*wlan_get_rssi)(struct rt_wlan_device *wlan);
+    int (*wlan_get_info)(struct rt_wlan_device *wlan, struct rt_wlan_info *info);
+    int (*wlan_ap_get_info)(struct rt_wlan_device *wlan, struct rt_wlan_info *info);
     rt_err_t (*wlan_set_powersave)(struct rt_wlan_device *wlan, int level);
     int (*wlan_get_powersave)(struct rt_wlan_device *wlan);
     rt_err_t (*wlan_cfg_promisc)(struct rt_wlan_device *wlan, rt_bool_t start);
@@ -527,6 +551,7 @@ rt_err_t rt_wlan_dev_connect(struct rt_wlan_device *device, struct rt_wlan_info 
 rt_err_t rt_wlan_dev_fast_connect(struct rt_wlan_device *device, struct rt_wlan_info *info, const char *password, int password_len);
 rt_err_t rt_wlan_dev_disconnect(struct rt_wlan_device *device);
 int rt_wlan_dev_get_rssi(struct rt_wlan_device *device);
+rt_err_t rt_wlan_dev_get_info(struct rt_wlan_device *device, struct rt_wlan_info *info);
 
 /*
  * wlan device ap interface
@@ -534,6 +559,7 @@ int rt_wlan_dev_get_rssi(struct rt_wlan_device *device);
 rt_err_t rt_wlan_dev_ap_start(struct rt_wlan_device *device, struct rt_wlan_info *info, const char *password, int password_len);
 rt_err_t rt_wlan_dev_ap_stop(struct rt_wlan_device *device);
 rt_err_t rt_wlan_dev_ap_deauth(struct rt_wlan_device *device, rt_uint8_t mac[6]);
+rt_err_t rt_wlan_dev_ap_get_info(struct rt_wlan_device *device, struct rt_wlan_info *info);
 
 /*
  * wlan device scan interface

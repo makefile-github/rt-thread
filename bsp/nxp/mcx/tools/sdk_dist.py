@@ -9,14 +9,10 @@ def dist_do_building(BSP_ROOT, dist_dir):
     from mkdist import bsp_copy_files
     import rtconfig
 
-    library_path = os.path.join(os.path.dirname(BSP_ROOT), 'Libraries')
-    library_dir  = os.path.join(dist_dir, 'Libraries')
+    library_path = os.path.join(os.path.dirname(BSP_ROOT), 'libraries')
+    library_dir  = os.path.join(dist_dir, 'libraries')
     print("=> copy bsp drivers")
     bsp_copy_files(os.path.join(library_path, 'drivers'), os.path.join(library_dir, 'drivers'))
-    print("=> copy bsp CMSIS")
-    bsp_copy_files(os.path.join(library_path, 'CMSIS'), os.path.join(library_dir, 'CMSIS'))
-    print("=> copy bsp library")
-    bsp_copy_files(os.path.join(library_path, rtconfig.BSP_LIBRARY_TYPE), os.path.join(library_dir, rtconfig.BSP_LIBRARY_TYPE))
     shutil.copyfile(os.path.join(library_path, 'Kconfig'), os.path.join(library_dir, 'Kconfig'))
 
     # if project Kconfig not exists, no more work to do!
@@ -25,10 +21,10 @@ def dist_do_building(BSP_ROOT, dist_dir):
         print("project Kconfig not exists!")
         return
 
-    # replace '../Libraries/Kconfig' to 'Libraries/Kconfig'
+    # replace '../libraries/Kconfig' to 'libraries/Kconfig'
     with open(project_kconfig, 'r') as f:
         data = f.readlines()
     with open(project_kconfig, 'w') as f:
         for line in data:
-            line = line.replace('../Libraries/Kconfig', 'Libraries/Kconfig')
+            line = line.replace('../libraries/Kconfig', 'libraries/Kconfig')
             f.write(line)

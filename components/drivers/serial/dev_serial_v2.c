@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2006-2023, RT-Thread Development Team
+ * Copyright (c) 2006-2024 RT-Thread Development Team
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -12,16 +12,35 @@
 #include <rtthread.h>
 #include <rtdevice.h>
 
-#define DBG_TAG    "Serial"
-#define DBG_LVL    DBG_INFO
+#define DBG_TAG "Serial"
+#define DBG_LVL DBG_INFO
 #include <rtdbg.h>
 
+#ifdef RT_SERIAL_BUF_STRATEGY_DROP
+#define RT_SERIAL_FIFO_LOCK(spinlock) ((rt_base_t)0)
+#define RT_SERIAL_FIFO_UNLOCK(spinlock, level) \
+    do                                         \
+    {                                          \
+        RT_UNUSED(spinlock);                   \
+        RT_UNUSED(level);                      \
+    } while (0)
+#else
+#define RT_SERIAL_FIFO_LOCK(spinlock)          rt_spin_lock_irqsave(spinlock)
+#define RT_SERIAL_FIFO_UNLOCK(spinlock, level) rt_spin_unlock_irqrestore(spinlock, level)
+#endif /* RT_SERIAL_BUF_STRATEGY_DROP */
+
 #ifdef RT_USING_POSIX_STDIO
+#include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <dfs_file.h>
+
+#ifdef RT_USING_LWP
+#include <lwp.h>
+#include <lwp_user_mm.h>
+#endif
 
 #ifdef RT_USING_POSIX_TERMIOS
 #include <termios.h>
@@ -39,7 +58,7 @@ RT_OBJECT_HOOKLIST_DEFINE(rt_hw_serial_rxind);
 
 static rt_err_t serial_fops_rx_ind(rt_device_t dev, rt_size_t size)
 {
-    rt_wqueue_wakeup(&(dev->wait_queue), (void*)POLLIN);
+    rt_wqueue_wakeup(&dev->wait_queue, (void *)POLLIN);
 
     RT_OBJECT_HOOKLIST_CALL(rt_hw_serial_rxind, (dev, size));
 
@@ -52,6 +71,7 @@ static int serial_fops_open(struct dfs_file *fd)
     rt_err_t ret = 0;
     rt_uint16_t flags = 0;
     rt_device_t device;
+    struct rt_serial_device *serial;
 
     device = (rt_device_t)fd->vnode->data;
     RT_ASSERT(device != RT_NULL);
@@ -75,10 +95,25 @@ static int serial_fops_open(struct dfs_file *fd)
         break;
     }
 
-    if ((fd->flags & O_ACCMODE) != O_WRONLY)
-        rt_device_set_rx_indicate(device, serial_fops_rx_ind);
+    flags |= RT_SERIAL_RX_BLOCKING | RT_SERIAL_TX_BLOCKING;
+
+    /* preserve RT_DEVICE_FLAG_STREAM if it was set before close */
+    if (device->open_flag & RT_DEVICE_FLAG_STREAM)
+    {
+        flags |= RT_DEVICE_FLAG_STREAM;
+    }
+
+    rt_device_close(device);
     ret = rt_device_open(device, flags);
-    if (ret == RT_EOK) return 0;
+
+    if (ret == RT_EOK)
+    {
+        if ((fd->flags & O_ACCMODE) != O_WRONLY)
+            rt_device_set_rx_indicate(device, serial_fops_rx_ind);
+
+        serial = (struct rt_serial_device *)device;
+        serial->is_posix_mode = RT_TRUE;
+    }
 
     return ret;
 }
@@ -99,10 +134,10 @@ static int serial_fops_ioctl(struct dfs_file *fd, int cmd, void *args)
 {
     rt_device_t device;
     int flags = (int)(rt_base_t)args;
-    int mask  = O_NONBLOCK | O_APPEND;
+    int mask = O_NONBLOCK | O_APPEND;
 
     device = (rt_device_t)fd->vnode->data;
-    switch (cmd)
+    switch ((rt_ubase_t)cmd)
     {
     case FIONREAD:
         break;
@@ -112,8 +147,140 @@ static int serial_fops_ioctl(struct dfs_file *fd, int cmd, void *args)
         flags &= mask;
         fd->flags &= ~mask;
         fd->flags |= flags;
+        return 0;
+    default:
         break;
     }
+
+#if defined(RT_USING_LWP) && defined(ARCH_MM_MMU)
+    if (lwp_self() != RT_NULL)
+    {
+        union serial_user_ioctl_arg
+        {
+            struct serial_configure config;
+            struct winsize winsize;
+#ifdef RT_USING_POSIX_TERMIOS
+            struct termios termios;
+#endif
+            rt_uint16_t oflag;
+            int unread_bytes;
+            rt_ssize_t unread_count;
+            rt_int32_t timeout;
+        } karg;
+        size_t arg_size = 0;
+        void *kptr = args;
+        rt_bool_t copy_in = RT_FALSE;
+        rt_bool_t copy_out = RT_FALSE;
+
+        rt_memset(&karg, 0, sizeof(karg));
+
+        switch ((rt_ubase_t)cmd)
+        {
+        case RT_DEVICE_CTRL_CONFIG:
+            arg_size = sizeof(karg.config);
+            kptr = &karg.config;
+            copy_in = RT_TRUE;
+            break;
+        case RT_SERIAL_CTRL_GET_CONFIG:
+            arg_size = sizeof(karg.config);
+            kptr = &karg.config;
+            copy_out = RT_TRUE;
+            break;
+        case RT_DEVICE_CTRL_NOTIFY_SET:
+            return -RT_EPERM;
+        case RT_DEVICE_CTRL_CONSOLE_OFLAG:
+            arg_size = sizeof(karg.oflag);
+            kptr = &karg.oflag;
+            copy_out = RT_TRUE;
+            break;
+        case RT_SERIAL_CTRL_SET_RX_TIMEOUT:
+        case RT_SERIAL_CTRL_SET_TX_TIMEOUT:
+            arg_size = sizeof(karg.timeout);
+            kptr = &karg.timeout;
+            copy_in = RT_TRUE;
+            break;
+        case RT_SERIAL_CTRL_GET_RX_TIMEOUT:
+        case RT_SERIAL_CTRL_GET_TX_TIMEOUT:
+            arg_size = sizeof(karg.timeout);
+            kptr = &karg.timeout;
+            copy_out = RT_TRUE;
+            break;
+        case FIONREAD:
+            arg_size = sizeof(karg.unread_bytes);
+            kptr = &karg.unread_bytes;
+            copy_out = RT_TRUE;
+            break;
+        case RT_SERIAL_CTRL_GET_UNREAD_BYTES_COUNT:
+            arg_size = sizeof(karg.unread_count);
+            kptr = &karg.unread_count;
+            copy_out = RT_TRUE;
+            break;
+#ifdef RT_USING_POSIX_TERMIOS
+        case TCGETA:
+        case TCGETS:
+            arg_size = sizeof(karg.termios);
+            kptr = &karg.termios;
+            copy_out = RT_TRUE;
+            break;
+        case TCSETA:
+        case TCSETAW:
+        case TCSETAF:
+        case TCSETS:
+        case TCSETSW:
+        case TCSETSF:
+            arg_size = sizeof(karg.termios);
+            kptr = &karg.termios;
+            copy_in = RT_TRUE;
+            break;
+#endif
+        case TIOCSWINSZ:
+            arg_size = sizeof(karg.winsize);
+            kptr = &karg.winsize;
+            copy_in = RT_TRUE;
+            break;
+        case TIOCGWINSZ:
+            arg_size = sizeof(karg.winsize);
+            kptr = &karg.winsize;
+            copy_out = RT_TRUE;
+            break;
+        case RT_SERIAL_CTRL_RX_FLUSH:
+        case RT_SERIAL_CTRL_TX_FLUSH:
+#ifdef RT_USING_POSIX_TERMIOS
+        case TCFLSH:
+        case TCXONC:
+#endif
+            return rt_device_control(device, cmd, args);
+        default:
+            return -RT_ENOSYS;
+        }
+
+        if (arg_size)
+        {
+            int ret;
+
+            if (args == RT_NULL || !lwp_user_accessable(args, arg_size))
+            {
+                return -RT_EFAULT;
+            }
+            if (copy_in && lwp_get_from_user(kptr, args, arg_size) != arg_size)
+            {
+                return -RT_EFAULT;
+            }
+
+            ret = rt_device_control(device, cmd, kptr);
+            if (ret != RT_EOK)
+            {
+                return ret;
+            }
+
+            if (copy_out && lwp_put_to_user(args, kptr, arg_size) != arg_size)
+            {
+                return -RT_EFAULT;
+            }
+            return ret;
+        }
+    }
+#endif
 
     return rt_device_control(device, cmd, args);
 }
@@ -124,25 +291,36 @@ static ssize_t serial_fops_read(struct dfs_file *fd, void *buf, size_t count, of
 static ssize_t serial_fops_read(struct dfs_file *fd, void *buf, size_t count)
 #endif
 {
-    int size = 0;
+    ssize_t size = 0;
     rt_device_t device;
+    rt_int32_t rx_timout;
+
+    if (count == 0)
+        return 0;
+    RT_ASSERT(fd != RT_NULL && buf != RT_NULL);
 
     device = (rt_device_t)fd->vnode->data;
+    RT_ASSERT(device != RT_NULL);
 
-    do
+    /* nonblock mode */
+    if (fd->flags & O_NONBLOCK)
     {
-        size = rt_device_read(device, -1,  buf, count);
+        rx_timout = RT_WAITING_NO;
+        rt_device_control(device, RT_SERIAL_CTRL_SET_RX_TIMEOUT, (void *)&rx_timout);
+        size = rt_device_read(device, -1, buf, count);
         if (size <= 0)
         {
-            if (fd->flags & O_NONBLOCK)
-            {
-                size = -EAGAIN;
-                break;
-            }
-
-            rt_wqueue_wait(&(device->wait_queue), 0, RT_WAITING_FOREVER);
+            size = -1;
+            rt_set_errno(EAGAIN);
         }
-    }while (size <= 0);
+    }
+    else
+    {
+        rx_timout = RT_WAITING_FOREVER;
+        rt_device_control(device, RT_SERIAL_CTRL_SET_RX_TIMEOUT, (void *)&rx_timout);
+        size = rt_device_read(device, -1, buf, count);
+    }
+
 
     return size;
 }
@@ -153,10 +331,43 @@ static ssize_t serial_fops_write(struct dfs_file *fd, const void *buf, size_t co
 static ssize_t serial_fops_write(struct dfs_file *fd, const void *buf, size_t count)
 #endif
 {
+    ssize_t size = 0;
     rt_device_t device;
+    rt_int32_t tx_timeout;
 
     device = (rt_device_t)fd->vnode->data;
-    return rt_device_write(device, -1, buf, count);
+
+    if (fd->flags & O_NONBLOCK)
+    {
+        tx_timeout = RT_WAITING_NO;
+        rt_device_control(device, RT_SERIAL_CTRL_SET_TX_TIMEOUT, (void *)&tx_timeout);
+        size = rt_device_write(device, -1, buf, count);
+        if (size <= 0)
+        {
+            size = -1;
+            rt_set_errno(EAGAIN);
+        }
+    }
+    else
+    {
+        tx_timeout = RT_WAITING_FOREVER;
+        rt_device_control(device, RT_SERIAL_CTRL_SET_TX_TIMEOUT, (void *)&tx_timeout);
+        size = rt_device_write(device, -1, buf, count);
+    }
+
+    return size;
+}
+
+static int serial_fops_flush(struct dfs_file *fd)
+{
+    rt_device_t device;
+    device = (rt_device_t)fd->vnode->data;
+    RT_ASSERT(device != RT_NULL);
+
+    rt_device_control(device, RT_SERIAL_CTRL_TX_FLUSH, (void *)RT_NULL);
+    rt_device_control(device, RT_SERIAL_CTRL_RX_FLUSH, (void *)RT_NULL);
+
+    return 0;
 }
 
 static int serial_fops_poll(struct dfs_file *fd, struct rt_pollreq *req)
@@ -176,41 +387,38 @@ static int serial_fops_poll(struct dfs_file *fd, struct rt_pollreq *req)
     if (flags == O_RDONLY || flags == O_RDWR)
     {
         rt_base_t level;
-        struct rt_serial_rx_fifo* rx_fifo;
+        struct rt_serial_rx_fifo *rx_fifo;
 
-        rt_poll_add(&(device->wait_queue), req);
+        rt_poll_add(&device->wait_queue, req);
 
-        rx_fifo = (struct rt_serial_rx_fifo*) serial->serial_rx;
+        rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
 
-        level = rt_hw_interrupt_disable();
-
+        level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
         if (rt_ringbuffer_data_len(&rx_fifo->rb))
             mask |= POLLIN;
-        rt_hw_interrupt_enable(level);
+        RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
     }
-    // mask|=POLLOUT;
-   return mask;
+    /* mask|=POLLOUT; */
+    return mask;
 }
 
-const static struct dfs_file_ops _serial_fops =
-{
-    .open  = serial_fops_open,
+const static struct dfs_file_ops _serial_fops = {
+    .open = serial_fops_open,
     .close = serial_fops_close,
     .ioctl = serial_fops_ioctl,
-    .read  = serial_fops_read,
+    .read = serial_fops_read,
     .write = serial_fops_write,
-    .poll  = serial_fops_poll,
+    .flush = serial_fops_flush,
+    .poll = serial_fops_poll,
 };
 #endif /* RT_USING_POSIX_STDIO */
 
-static rt_ssize_t rt_serial_get_linear_buffer(struct rt_ringbuffer       *rb,
-                                                    rt_uint8_t         **ptr)
+static rt_ssize_t rt_serial_get_linear_buffer(struct rt_ringbuffer *rb,
+                                              rt_uint8_t **ptr)
 {
     rt_size_t size;
 
     RT_ASSERT(rb != RT_NULL);
-
-    *ptr = RT_NULL;
 
     /* whether has enough data  */
     size = rt_ringbuffer_data_len(rb);
@@ -221,7 +429,7 @@ static rt_ssize_t rt_serial_get_linear_buffer(struct rt_ringbuffer       *rb,
 
     *ptr = &rb->buffer_ptr[rb->read_index];
 
-    if(rb->buffer_size - rb->read_index > size)
+    if (rb->buffer_size - rb->read_index > size)
     {
         return size;
     }
@@ -229,8 +437,9 @@ static rt_ssize_t rt_serial_get_linear_buffer(struct rt_ringbuffer       *rb,
     return rb->buffer_size - rb->read_index;
 }
 
-static rt_ssize_t rt_serial_update_read_index(struct rt_ringbuffer    *rb,
-                                                    rt_uint16_t       read_index)
+#ifdef RT_SERIAL_USING_DMA
+static void rt_serial_update_read_index(struct rt_ringbuffer *rb,
+                                        rt_uint16_t length)
 {
     rt_size_t size;
 
@@ -241,60 +450,67 @@ static rt_ssize_t rt_serial_update_read_index(struct rt_ringbuffer    *rb,
 
     /* no data */
     if (size == 0)
-        return 0;
+        return;
 
     /* less data */
-    if(size < read_index)
-        read_index = size;
+    if (size < length)
+        length = size;
 
-    if(rb->buffer_size - rb->read_index > read_index)
+    if (rb->buffer_size - rb->read_index > length)
     {
-        rb->read_index += read_index;
-        return read_index;
+        rb->read_index += length;
+        return;
     }
-
-    read_index = rb->buffer_size - rb->read_index;
 
     /* we are going into the other side of the mirror */
     rb->read_mirror = ~rb->read_mirror;
-    rb->read_index = 0;
+    rb->read_index = length - (rb->buffer_size - rb->read_index);
 
-    return read_index;
+    return;
 }
 
-static rt_ssize_t rt_serial_update_write_index(struct rt_ringbuffer  *rb,
-                                                     rt_uint16_t     write_size)
+static void rt_serial_update_write_index(struct rt_ringbuffer *rb,
+                                         rt_uint16_t length)
 {
-    rt_uint16_t size;
+    rt_uint16_t space_length;
     RT_ASSERT(rb != RT_NULL);
 
     /* whether has enough space */
-    size = rt_ringbuffer_space_len(rb);
+    space_length = rt_ringbuffer_space_len(rb);
 
-    /* no space, drop some data */
-    if (size < write_size)
+    if (length > rb->buffer_size)
     {
-        write_size = size;
+        length = rb->buffer_size;
 #if !defined(RT_USING_ULOG) || defined(ULOG_USING_ISR_LOG)
         LOG_W("The serial buffer (len %d) is overflow.", rb->buffer_size);
 #endif
     }
 
-    if (rb->buffer_size - rb->write_index > write_size)
+    if (rb->buffer_size - rb->write_index > length)
     {
         /* this should not cause overflow because there is enough space for
          * length of data in current mirror */
-        rb->write_index += write_size;
-        return write_size;
+        rb->write_index += length;
+
+        if (length > space_length)
+            rb->read_index = rb->write_index;
+
+        return;
     }
 
     /* we are going into the other side of the mirror */
     rb->write_mirror = ~rb->write_mirror;
-    rb->write_index = write_size - (rb->buffer_size - rb->write_index);
+    rb->write_index = length - (rb->buffer_size - rb->write_index);
 
-    return write_size;
+    if (length > space_length)
+    {
+        if (rb->write_index <= rb->read_index)
+            rb->read_mirror = ~rb->read_mirror;
+        rb->read_index = rb->write_index;
+    }
+    return;
 }
-
+#endif /* RT_SERIAL_USING_DMA */
 
 /**
   * @brief Serial polling receive data routine, This function will receive data
@@ -305,42 +521,45 @@ static rt_ssize_t rt_serial_update_write_index(struct rt_ringbuffer  *rb,
   * @param size Receive data buffer length.
   * @return Return the final length of data received.
   */
-rt_ssize_t _serial_poll_rx(struct rt_device          *dev,
-                                 rt_off_t            pos,
-                                 void               *buffer,
-                                 rt_size_t           size)
+rt_ssize_t _serial_poll_rx(struct rt_device *dev,
+                           rt_off_t pos,
+                           void *buffer,
+                           rt_size_t size)
 {
     struct rt_serial_device *serial;
     rt_size_t getc_size;
-    int getc_element;      /* Gets one byte of data received */
-    rt_uint8_t *getc_buffer;     /* Pointer to the receive data buffer */
+    int getc_element; /* Gets one byte of data received */
+    rt_uint8_t *getc_buffer;  /* Pointer to the receive data buffer */
 
-    RT_ASSERT(dev != RT_NULL);
+    RT_ASSERT(dev != RT_NULL && buffer != RT_NULL);
+    if (size == 0)
+        return 0;
 
     serial = (struct rt_serial_device *)dev;
-    RT_ASSERT(serial != RT_NULL);
     getc_buffer = (rt_uint8_t *)buffer;
     getc_size = size;
 
-    while(size)
+    while (size)
     {
         getc_element = serial->ops->getc(serial);
-        if (getc_element == -1) break;
+        if (getc_element < 0)
+            break;
 
         *getc_buffer = getc_element;
 
-        ++ getc_buffer;
-        -- size;
+        ++getc_buffer;
+        --size;
 
         if (serial->parent.open_flag & RT_DEVICE_FLAG_STREAM)
         {
             /* If open_flag satisfies RT_DEVICE_FLAG_STREAM
              * and the received character is '\n', exit the loop directly */
-            if (getc_element == '\n') break;
+            if (getc_element == '\n')
+                break;
         }
     }
 
-   return getc_size - size;
+    return getc_size - size;
 }
 
 /**
@@ -350,21 +569,23 @@ rt_ssize_t _serial_poll_rx(struct rt_device          *dev,
   * @param pos Empty parameter.
   * @param buffer Transmit data buffer.
   * @param size Transmit data buffer length.
-  * @return Return the final length of data received.
+  * @return Return the final length of data transmit.
   */
-rt_ssize_t _serial_poll_tx(struct rt_device           *dev,
-                                 rt_off_t             pos,
-                                 const void          *buffer,
-                                 rt_size_t            size)
+rt_ssize_t _serial_poll_tx(struct rt_device *dev,
+                           rt_off_t pos,
+                           const void *buffer,
+                           rt_size_t size)
 {
     struct rt_serial_device *serial;
     rt_size_t putc_size;
-    rt_uint8_t *putc_buffer;    /* Pointer to the transmit data buffer */
-    RT_ASSERT(dev != RT_NULL);
+    rt_uint8_t *putc_buffer; /* Pointer to the transmit data buffer */
+    int putc_result;
+
+    if (size == 0)
+        return 0;
+    RT_ASSERT(dev != RT_NULL && buffer != RT_NULL);
 
     serial = (struct rt_serial_device *)dev;
-    RT_ASSERT(serial != RT_NULL);
-
     putc_buffer = (rt_uint8_t *)buffer;
     putc_size = size;
 
@@ -377,75 +598,111 @@ rt_ssize_t _serial_poll_tx(struct rt_device           *dev,
             if (*putc_buffer == '\n')
                 serial->ops->putc(serial, '\r');
         }
-        serial->ops->putc(serial, *putc_buffer);
+        putc_result = serial->ops->putc(serial, *putc_buffer);
+        if (putc_result < 0)
+            break;
 
-        ++ putc_buffer;
-        -- size;
+        ++putc_buffer;
+        --size;
     }
 
-     return putc_size - size;
+    return putc_size - size;
 }
 
 /**
   * @brief Serial receive data routines, This function will receive
   *        data by using fifo
+  *
+  * @note In blocking mode, the function will wait until the specified amount of data is received or until a timeout occurs.
+  *       In non-blocking mode, the function will immediately attempt to retrieve as much data as possible from the ring buffer and return.
+  *
   * @param dev The pointer of device driver structure
   * @param pos Empty parameter.
   * @param buffer Receive data buffer.
   * @param size Receive data buffer length.
-  * @return Return the final length of data received.
+  * @return Returns the actual length of data received.
   */
-static rt_ssize_t _serial_fifo_rx(struct rt_device        *dev,
-                                        rt_off_t          pos,
-                                        void             *buffer,
-                                        rt_size_t         size)
+static rt_ssize_t _serial_fifo_rx(struct rt_device *dev,
+                                  rt_off_t pos,
+                                  void *buffer,
+                                  rt_size_t size)
 {
     struct rt_serial_device *serial;
     struct rt_serial_rx_fifo *rx_fifo;
     rt_base_t level;
-    rt_size_t recv_len;  /* The length of data from the ringbuffer */
+    rt_size_t recv_size = 0;
 
-    RT_ASSERT(dev != RT_NULL);
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
+    RT_ASSERT(dev != RT_NULL && buffer != RT_NULL);
 
     serial = (struct rt_serial_device *)dev;
-
-    RT_ASSERT((serial != RT_NULL) && (buffer != RT_NULL));
-
-    rx_fifo = (struct rt_serial_rx_fifo *) serial->serial_rx;
+    rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
 
     if (dev->open_flag & RT_SERIAL_RX_BLOCKING)
     {
-        if (size > serial->config.rx_bufsz)
-        {
-            LOG_W("(%s) serial device received data:[%d] larger than "
-               "rx_bufsz:[%d], please increase the BSP_UARTx_RX_BUFSIZE option",
-                dev->parent.name, size, serial->config.rx_bufsz);
+        rt_size_t data_len;
+        rt_tick_t delta_tick;
+        rt_size_t rx_bufsz_third = serial->config.rx_bufsz / 2;
+        rt_int32_t base_rx_timeout = rt_atomic_load(&rx_fifo->rx_timeout);
+        rt_int32_t rx_timeout_left = base_rx_timeout;
+        rt_tick_t begin_tick = rt_tick_get();
 
-            return 0;
-        }
-        /* Get the length of the data from the ringbuffer */
-        recv_len = rt_ringbuffer_data_len(&(rx_fifo->rb));
-
-        if (recv_len < size)
+        while (1)
         {
-            /* When recv_len is less than size, rx_cpt_index is updated to the size
-            * and rt_current_thread is suspend until rx_cpt_index is equal to 0 */
-            rx_fifo->rx_cpt_index = size;
-            rt_completion_wait(&(rx_fifo->rx_cpt), RT_WAITING_FOREVER);
+            if (rx_timeout_left != RT_WAITING_NO)
+            {
+                level = rt_spin_lock_irqsave(&serial->spinlock);
+                data_len = rt_ringbuffer_data_len(&rx_fifo->rb);
+                if (data_len < size - recv_size)
+                {
+                    if (size - (recv_size + data_len) >= rx_bufsz_third)
+                    {
+                        rx_fifo->rx_cpt_index = rx_bufsz_third;
+                    }
+                    else
+                    {
+                        rx_fifo->rx_cpt_index = size - (recv_size + data_len);
+                    }
+                    rt_completion_wait(&rx_fifo->rx_cpt, 0);
+                }
+                rt_spin_unlock_irqrestore(&serial->spinlock, level);
+            }
+
+            level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
+            recv_size += rt_ringbuffer_get(&rx_fifo->rb, (rt_uint8_t *)buffer + recv_size, size - recv_size);
+            RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
+            if (recv_size == size || rx_timeout_left == RT_WAITING_NO)
+            {
+                break;
+            }
+
+            rt_completion_wait(&rx_fifo->rx_cpt, rx_timeout_left);
+            if (rx_timeout_left != RT_WAITING_FOREVER)
+            {
+                delta_tick = rt_tick_get_delta(begin_tick);
+                if (delta_tick >= base_rx_timeout)
+                {
+                    level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
+                    recv_size += rt_ringbuffer_get(&rx_fifo->rb, (rt_uint8_t *)buffer + recv_size, size - recv_size);
+                    RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
+                    return recv_size;
+                }
+
+                rx_timeout_left = base_rx_timeout - delta_tick;
+            }
         }
     }
+    else if (dev->open_flag & RT_SERIAL_RX_NON_BLOCKING)
+    {
+        /* When open_flag is RT_SERIAL_RX_NON_BLOCKING,
+         * the data is retrieved directly from the ringbuffer and returned */
+        level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
+        recv_size = rt_ringbuffer_get(&rx_fifo->rb, buffer, size);
+        RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
+    }
 
-    /* This part of the code is open_flag as RT_SERIAL_RX_NON_BLOCKING */
-
-    level = rt_hw_interrupt_disable();
-    /* When open_flag is RT_SERIAL_RX_NON_BLOCKING,
-     * the data is retrieved directly from the ringbuffer and returned */
-    recv_len = rt_ringbuffer_get(&(rx_fifo->rb), buffer, size);
-
-    rt_hw_interrupt_enable(level);
-
-    return recv_len;
+    return recv_size;
 }
 
 /**
@@ -455,26 +712,27 @@ static rt_ssize_t _serial_fifo_rx(struct rt_device        *dev,
   * @param pos Empty parameter.
   * @param buffer Transmit data buffer.
   * @param size Transmit data buffer length.
-  * @return Return the final length of data transmit.
+  * @return Returns the actual length of data transmitted.
   */
-static rt_ssize_t _serial_fifo_tx_blocking_nbuf(struct rt_device        *dev,
-                                                      rt_off_t          pos,
-                                                const void             *buffer,
-                                                      rt_size_t         size)
+static rt_ssize_t _serial_fifo_tx_blocking_nbuf(struct rt_device *dev,
+                                                rt_off_t pos,
+                                                const void *buffer,
+                                                rt_size_t size)
 {
     struct rt_serial_device *serial;
-    struct rt_serial_tx_fifo *tx_fifo = RT_NULL;
-    rt_ssize_t rst;
+    struct rt_serial_tx_fifo *tx_fifo;
+    rt_ssize_t send_size;
+    rt_err_t ret;
 
-    RT_ASSERT(dev != RT_NULL);
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
+    RT_ASSERT(dev != RT_NULL && buffer != RT_NULL);
 
     serial = (struct rt_serial_device *)dev;
-    RT_ASSERT((serial != RT_NULL) && (buffer != RT_NULL));
-    tx_fifo = (struct rt_serial_tx_fifo *) serial->serial_tx;
+    tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
     RT_ASSERT(tx_fifo != RT_NULL);
 
-    if (rt_thread_self() == RT_NULL || (serial->parent.open_flag & RT_DEVICE_FLAG_STREAM))
+    if (rt_thread_self() == RT_NULL || (serial->parent.open_flag & RT_DEVICE_FLAG_STREAM) || (dev == rt_console_get_device()))
     {
         /* using poll tx when the scheduler not startup or in stream mode */
         return _serial_poll_tx(dev, pos, buffer, size);
@@ -482,19 +740,43 @@ static rt_ssize_t _serial_fifo_tx_blocking_nbuf(struct rt_device        *dev,
 
     /* When serial transmit in tx_blocking mode,
      * if the activated mode is RT_TRUE, it will return directly */
-    if (tx_fifo->activated == RT_TRUE)  return 0;
+    if (rt_atomic_flag_test_and_set(&tx_fifo->activated))
+    {
+        return 0;
+    }
 
-    tx_fifo->activated = RT_TRUE;
+    /* clear tx_cpt flag */
+    rt_completion_wait(&tx_fifo->tx_cpt, 0);
+
     /* Call the transmit interface for transmission */
-    rst = serial->ops->transmit(serial,
-                                (rt_uint8_t *)buffer,
-                                size,
-                                RT_SERIAL_TX_BLOCKING);
+    send_size = serial->ops->transmit(serial,
+                                      (rt_uint8_t *)buffer,
+                                      size,
+                                      RT_SERIAL_TX_BLOCKING);
+    if (send_size <= 0)
+    {
+        return 0;
+    }
+
+    if (rt_atomic_load(&tx_fifo->tx_timeout) == RT_WAITING_NO)
+    {
+        /* The implementation of POSIX nonblock mode is to set tx_timeout to RT_WAITING_NO */
+#ifdef RT_USING_POSIX_STDIO
+        if (serial->is_posix_mode)
+            return send_size;
+#endif
+        return 0;
+    }
+
     /* Waiting for the transmission to complete */
-    rt_completion_wait(&(tx_fifo->tx_cpt), RT_WAITING_FOREVER);
-    /* Inactive tx mode flag */
-    tx_fifo->activated = RT_FALSE;
-    return rst;
+    ret = rt_completion_wait(&tx_fifo->tx_cpt, rt_atomic_load(&tx_fifo->tx_timeout));
+    if (ret != RT_EOK)
+    {
+        /* Cannot get the number of bytes sent under DMA, so returns 0 directly */
+        return 0;
+    }
+
+    return send_size;
 }
 
 /**
@@ -504,60 +786,103 @@ static rt_ssize_t _serial_fifo_tx_blocking_nbuf(struct rt_device        *dev,
   * @param pos Empty parameter.
   * @param buffer Transmit data buffer.
   * @param size Transmit data buffer length.
-  * @return Return the final length of data transmit.
+  * @return Returns the final length of data transmitted.
   */
-static rt_ssize_t _serial_fifo_tx_blocking_buf(struct rt_device        *dev,
-                                                     rt_off_t          pos,
-                                               const void             *buffer,
-                                                    rt_size_t          size)
+static rt_ssize_t _serial_fifo_tx_blocking_buf(struct rt_device *dev,
+                                               rt_off_t pos,
+                                               const void *buffer,
+                                               rt_size_t size)
 {
     struct rt_serial_device *serial;
-    struct rt_serial_tx_fifo *tx_fifo = RT_NULL;
-    rt_size_t length = size;
-    rt_size_t offset = 0;
+    struct rt_serial_tx_fifo *tx_fifo;
+    rt_base_t level;
 
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
+    RT_ASSERT(dev != RT_NULL && buffer != RT_NULL);
 
-    RT_ASSERT(dev != RT_NULL);
     serial = (struct rt_serial_device *)dev;
-    RT_ASSERT((serial != RT_NULL) && (buffer != RT_NULL));
-
-    tx_fifo = (struct rt_serial_tx_fifo *) serial->serial_tx;
+    tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
     RT_ASSERT(tx_fifo != RT_NULL);
 
-    if (rt_thread_self() == RT_NULL || (serial->parent.open_flag & RT_DEVICE_FLAG_STREAM))
+    if (rt_thread_self() == RT_NULL || (serial->parent.open_flag & RT_DEVICE_FLAG_STREAM) || (dev == rt_console_get_device()))
     {
         /* using poll tx when the scheduler not startup or in stream mode */
         return _serial_poll_tx(dev, pos, buffer, size);
     }
+
     /* When serial transmit in tx_blocking mode,
      * if the activated mode is RT_TRUE, it will return directly */
-    if (tx_fifo->activated == RT_TRUE)  return 0;
-    tx_fifo->activated = RT_TRUE;
+    if (rt_atomic_flag_test_and_set(&tx_fifo->activated))
+    {
+        return 0;
+    }
 
-    while (size)
+    rt_tick_t delta_tick;
+    rt_int32_t base_tx_timeout = rt_atomic_load(&tx_fifo->tx_timeout);
+    rt_int32_t tx_timeout_left = base_tx_timeout;
+    rt_tick_t begin_tick = rt_tick_get();
+    rt_size_t send_size = 0;
+    rt_size_t rb_size;
+    rt_ssize_t transmit_size;
+
+    while (send_size != size)
     {
         /* Copy one piece of data into the ringbuffer at a time
          * until the length of the data is equal to size */
-        tx_fifo->put_size = rt_ringbuffer_put(&(tx_fifo->rb),
-                                               (rt_uint8_t *)buffer + offset,
-                                               size);
+        level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
+        tx_fifo->put_size = rt_ringbuffer_put(&tx_fifo->rb,
+                                              (rt_uint8_t *)buffer + send_size,
+                                              size - send_size);
+        rb_size = rt_ringbuffer_data_len(&tx_fifo->rb);
+        RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
 
-        /* Call the transmit interface for transmission */
-        serial->ops->transmit(serial,
-                             (rt_uint8_t *)buffer + offset,
-                             tx_fifo->put_size,
-                             RT_SERIAL_TX_BLOCKING);
+        /* clear tx_cpt flag */
+        rt_completion_wait(&tx_fifo->tx_cpt, 0);
 
-        offset += tx_fifo->put_size;
-        size -= tx_fifo->put_size;
+        /* Call the transmit interface for transmission again */
+        /* Note that in interrupt mode, buffer and tx_fifo->put_size
+         * are inactive parameters */
+        transmit_size = serial->ops->transmit(serial,
+                                              (rt_uint8_t *)buffer + send_size,
+                                              tx_fifo->put_size,
+                                              RT_SERIAL_TX_BLOCKING);
+        if (transmit_size <= 0)
+        {
+            return send_size;
+        }
+
+        if (tx_timeout_left == RT_WAITING_NO)
+        {
+            /* The implementation of POSIX nonblock mode is to set tx_timeout to RT_WAITING_NO */
+#ifdef RT_USING_POSIX_STDIO
+            if (serial->is_posix_mode)
+                send_size += tx_fifo->put_size;
+#endif
+            break;
+        }
+
         /* Waiting for the transmission to complete */
-        rt_completion_wait(&(tx_fifo->tx_cpt), RT_WAITING_FOREVER);
-    }
-    /* Finally Inactivate the tx->fifo */
-    tx_fifo->activated = RT_FALSE;
+        rt_completion_wait(&tx_fifo->tx_cpt, tx_timeout_left);
+        if (tx_timeout_left != RT_WAITING_FOREVER)
+        {
+            delta_tick = rt_tick_get_delta(begin_tick);
+            if (delta_tick >= base_tx_timeout)
+            {
+                level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
+                send_size += rb_size - rt_ringbuffer_data_len(&tx_fifo->rb);
+                RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
+                return send_size;
+            }
 
-    return length;
+            tx_timeout_left = base_tx_timeout - delta_tick;
+        }
+
+        send_size += tx_fifo->put_size;
+    }
+
+
+    return send_size;
 }
 
 /**
@@ -569,46 +894,55 @@ static rt_ssize_t _serial_fifo_tx_blocking_buf(struct rt_device        *dev,
   * @param size Transmit data buffer length.
   * @return Return the final length of data transmit.
   */
-static rt_ssize_t _serial_fifo_tx_nonblocking(struct rt_device        *dev,
-                                                    rt_off_t          pos,
-                                              const void             *buffer,
-                                                    rt_size_t         size)
+static rt_ssize_t _serial_fifo_tx_nonblocking(struct rt_device *dev,
+                                              rt_off_t pos,
+                                              const void *buffer,
+                                              rt_size_t size)
 {
     struct rt_serial_device *serial;
     struct rt_serial_tx_fifo *tx_fifo;
+    rt_uint8_t *put_ptr = RT_NULL;
     rt_base_t level;
-    rt_size_t length;
+    rt_size_t send_size;
+    rt_ssize_t transmit_size;
 
-    RT_ASSERT(dev != RT_NULL);
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
+    RT_ASSERT(dev != RT_NULL && buffer != RT_NULL);
 
     serial = (struct rt_serial_device *)dev;
-    RT_ASSERT((serial != RT_NULL) && (buffer != RT_NULL));
-    tx_fifo = (struct rt_serial_tx_fifo *) serial->serial_tx;
+    tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+    RT_ASSERT(tx_fifo != RT_NULL);
 
-    level = rt_hw_interrupt_disable();
-
-    if (tx_fifo->activated == RT_FALSE)
-    {
-        /* When serial transmit in tx_non_blocking mode, if the activated mode is RT_FALSE,
+    /* When serial transmit in tx_non_blocking mode, if the activated mode is RT_FALSE,
          * start copying data into the ringbuffer */
-        tx_fifo->activated = RT_TRUE;
+    if (!rt_atomic_flag_test_and_set(&tx_fifo->activated))
+    {
+        level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
         /* Copying data into the ringbuffer */
-        length = rt_ringbuffer_put(&(tx_fifo->rb), buffer, size);
+        send_size = rt_ringbuffer_put(&tx_fifo->rb, buffer, size);
 
-        rt_hw_interrupt_enable(level);
+        /* Get the linear length buffer from ringbuffer */
+        tx_fifo->put_size = rt_serial_get_linear_buffer(&tx_fifo->rb, &put_ptr);
+        RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
 
-        rt_uint8_t *put_ptr = RT_NULL;
-        /* Get the linear length buffer from rinbuffer */
-        tx_fifo->put_size = rt_serial_get_linear_buffer(&(tx_fifo->rb), &put_ptr);
-        /* Call the transmit interface for transmission */
-        serial->ops->transmit(serial,
-                              put_ptr,
-                              tx_fifo->put_size,
-                              RT_SERIAL_TX_NON_BLOCKING);
+        /* clear tx_cpt flag */
+        rt_completion_wait(&tx_fifo->tx_cpt, 0);
+
+        /* Call the transmit interface for transmission again */
+        /* Note that in interrupt mode, put_ptr and tx_fifo->put_size
+         * are inactive parameters */
+        transmit_size = serial->ops->transmit(serial,
+                                              put_ptr,
+                                              tx_fifo->put_size,
+                                              RT_SERIAL_TX_NON_BLOCKING);
+        if (transmit_size <= 0)
+        {
+            return 0;
+        }
         /* In tx_nonblocking mode, there is no need to call rt_completion_wait() APIs to wait
          * for the rt_current_thread to resume */
-        return length;
+        return send_size;
     }
 
     /* If the activated mode is RT_TRUE, it means that serial device is transmitting,
@@ -616,12 +950,12 @@ static rt_ssize_t _serial_fifo_tx_nonblocking(struct rt_device        *dev,
      * Note that this part of the code requires disable interrupts
      * to prevent multi thread reentrant */
 
+    level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
     /* Copying data into the ringbuffer */
-    length = rt_ringbuffer_put(&(tx_fifo->rb), buffer, size);
+    send_size = rt_ringbuffer_put(&tx_fifo->rb, buffer, size);
+    RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
 
-    rt_hw_interrupt_enable(level);
-
-    return length;
+    return send_size;
 }
 
 
@@ -631,11 +965,12 @@ static rt_ssize_t _serial_fifo_tx_nonblocking(struct rt_device        *dev,
   * @param rx_oflag The flag of that the serial port opens.
   * @return Return the status of the operation.
   */
-static rt_err_t rt_serial_tx_enable(struct rt_device        *dev,
-                                           rt_uint16_t       tx_oflag)
+static rt_err_t rt_serial_tx_enable(struct rt_device *dev,
+                                    rt_uint16_t tx_oflag)
 {
     struct rt_serial_device *serial;
     struct rt_serial_tx_fifo *tx_fifo = RT_NULL;
+    rt_err_t control_result = RT_EOK;
 
     RT_ASSERT(dev != RT_NULL);
     serial = (struct rt_serial_device *)dev;
@@ -646,7 +981,7 @@ static rt_err_t rt_serial_tx_enable(struct rt_device        *dev,
         if (tx_oflag == RT_SERIAL_TX_NON_BLOCKING)
         {
             LOG_E("(%s) serial device with misconfigure: tx_bufsz = 0",
-                    dev->parent.name);
+                  dev->parent.name);
             return -RT_EINVAL;
         }
 
@@ -665,38 +1000,40 @@ static rt_err_t rt_serial_tx_enable(struct rt_device        *dev,
     {
         /* When using RT_SERIAL_TX_BLOCKING, it is necessary to determine
          * whether serial device needs to use buffer */
-        rt_err_t optmode;  /* The operating mode used by serial device */
         /* Call the Control() API to get the operating mode */
-        optmode = serial->ops->control(serial,
-                                       RT_DEVICE_CHECK_OPTMODE,
-                                       (void *)RT_DEVICE_FLAG_TX_BLOCKING);
+        control_result = serial->ops->control(serial,
+                                              RT_DEVICE_CHECK_OPTMODE,
+                                              (void *)RT_DEVICE_FLAG_TX_BLOCKING);
+        if (control_result < 0)
+        {
+            return control_result;
+        }
+
+        rt_err_t optmode = control_result;
         if (optmode == RT_SERIAL_TX_BLOCKING_BUFFER)
         {
             /* If use RT_SERIAL_TX_BLOCKING_BUFFER, the ringbuffer is initialized */
-            tx_fifo = (struct rt_serial_tx_fifo *) rt_malloc
-                    (sizeof(struct rt_serial_tx_fifo) + serial->config.tx_bufsz);
+            tx_fifo = (struct rt_serial_tx_fifo *)rt_malloc(sizeof(struct rt_serial_tx_fifo) + serial->config.tx_bufsz);
             RT_ASSERT(tx_fifo != RT_NULL);
-
-            rt_ringbuffer_init(&(tx_fifo->rb),
-                                tx_fifo->buffer,
-                                serial->config.tx_bufsz);
+            rt_memset(tx_fifo, RT_NULL, sizeof(struct rt_serial_tx_fifo) + serial->config.tx_bufsz);
+            rt_ringbuffer_init(&tx_fifo->rb,
+                               (rt_uint8_t *)tx_fifo + sizeof(struct rt_serial_tx_fifo),
+                               serial->config.tx_bufsz);
             serial->serial_tx = tx_fifo;
 
 #ifndef RT_USING_DEVICE_OPS
             dev->write = _serial_fifo_tx_blocking_buf;
 #endif
         }
-        else
+        else if (optmode == RT_SERIAL_TX_BLOCKING_NO_BUFFER)
         {
             /* If not use RT_SERIAL_TX_BLOCKING_BUFFER,
              * the control() API is called to configure the serial device */
-            tx_fifo = (struct rt_serial_tx_fifo*) rt_malloc
-                    (sizeof(struct rt_serial_tx_fifo));
+            tx_fifo = (struct rt_serial_tx_fifo *)rt_malloc(sizeof(struct rt_serial_tx_fifo));
             RT_ASSERT(tx_fifo != RT_NULL);
-
+            rt_memset(tx_fifo, RT_NULL, sizeof(struct rt_serial_tx_fifo));
             /* Init rb.buffer_ptr to RT_NULL, in rt_serial_write() need check it
              * otherwise buffer_ptr maybe a random value, as rt_malloc not init memory */
-            tx_fifo->rb.buffer_ptr = RT_NULL;
             serial->serial_tx = tx_fifo;
 
 #ifndef RT_USING_DEVICE_OPS
@@ -704,44 +1041,57 @@ static rt_err_t rt_serial_tx_enable(struct rt_device        *dev,
 #endif
 
             /* Call the control() API to configure the serial device by RT_SERIAL_TX_BLOCKING*/
-            serial->ops->control(serial,
-                                RT_DEVICE_CTRL_CONFIG,
-                                (void *)RT_SERIAL_TX_BLOCKING);
-            rt_memset(&tx_fifo->rb, RT_NULL, sizeof(tx_fifo->rb));
+            control_result = serial->ops->control(serial,
+                                                  RT_DEVICE_CTRL_CONFIG,
+                                                  (void *)RT_SERIAL_TX_BLOCKING);
+            if (control_result < 0)
+            {
+                goto __exit;
+            }
         }
-
-        tx_fifo->activated = RT_FALSE;
+        else
+        {
+            return -RT_EIO;
+        }
+        rt_atomic_flag_clear(&tx_fifo->activated);
         tx_fifo->put_size = 0;
-        rt_completion_init(&(tx_fifo->tx_cpt));
+        rt_atomic_store(&tx_fifo->tx_timeout, RT_WAITING_FOREVER);
+
+        rt_completion_init(&tx_fifo->tx_cpt);
         dev->open_flag |= RT_SERIAL_TX_BLOCKING;
 
         return RT_EOK;
     }
+
     /* When using RT_SERIAL_TX_NON_BLOCKING, ringbuffer needs to be initialized,
      * and initialize the tx_fifo->activated value is RT_FALSE.
      */
-    tx_fifo = (struct rt_serial_tx_fifo *) rt_malloc
-            (sizeof(struct rt_serial_tx_fifo) + serial->config.tx_bufsz);
+    tx_fifo = (struct rt_serial_tx_fifo *)rt_malloc(sizeof(struct rt_serial_tx_fifo) + serial->config.tx_bufsz);
     RT_ASSERT(tx_fifo != RT_NULL);
+    rt_memset(tx_fifo, RT_NULL, sizeof(struct rt_serial_tx_fifo) + serial->config.tx_bufsz);
 
-    tx_fifo->activated = RT_FALSE;
-    tx_fifo->put_size = 0;
-    rt_ringbuffer_init(&(tx_fifo->rb),
-                        tx_fifo->buffer,
-                        serial->config.tx_bufsz);
+    rt_ringbuffer_init(&tx_fifo->rb,
+                       (rt_uint8_t *)tx_fifo + sizeof(struct rt_serial_tx_fifo),
+                       serial->config.tx_bufsz);
     serial->serial_tx = tx_fifo;
+
+    rt_atomic_flag_clear(&tx_fifo->activated);
+    tx_fifo->put_size = 0;
 
 #ifndef RT_USING_DEVICE_OPS
     dev->write = _serial_fifo_tx_nonblocking;
 #endif
 
+    rt_completion_init(&tx_fifo->tx_cpt);
     dev->open_flag |= RT_SERIAL_TX_NON_BLOCKING;
-    /* Call the control() API to configure the serial device by RT_SERIAL_TX_NON_BLOCKING*/
-    serial->ops->control(serial,
-                        RT_DEVICE_CTRL_CONFIG,
-                        (void *)RT_SERIAL_TX_NON_BLOCKING);
 
-    return RT_EOK;
+    /* Call the control() API to configure the serial device by RT_SERIAL_TX_NON_BLOCKING*/
+    control_result = serial->ops->control(serial,
+                                          RT_DEVICE_CTRL_CONFIG,
+                                          (void *)RT_SERIAL_TX_NON_BLOCKING);
+
+__exit:
+    return control_result;
 }
 
 
@@ -751,11 +1101,16 @@ static rt_err_t rt_serial_tx_enable(struct rt_device        *dev,
   * @param rx_oflag The flag of that the serial port opens.
   * @return Return the status of the operation.
   */
-static rt_err_t rt_serial_rx_enable(struct rt_device        *dev,
-                                           rt_uint16_t       rx_oflag)
+static rt_err_t rt_serial_rx_enable(struct rt_device *dev,
+                                    rt_uint16_t rx_oflag)
 {
     struct rt_serial_device *serial;
     struct rt_serial_rx_fifo *rx_fifo = RT_NULL;
+    rt_size_t rx_fifo_size = 0;
+#ifdef RT_SERIAL_USING_DMA
+    rt_size_t dma_ping_offset = 0;
+    rt_uint8_t *dma_ping = RT_NULL;
+#endif
 
     RT_ASSERT(dev != RT_NULL);
     serial = (struct rt_serial_device *)dev;
@@ -766,7 +1121,7 @@ static rt_err_t rt_serial_rx_enable(struct rt_device        *dev,
         if (rx_oflag == RT_SERIAL_RX_NON_BLOCKING)
         {
             LOG_E("(%s) serial device with misconfigure: rx_bufsz = 0",
-                    dev->parent.name);
+                  dev->parent.name);
             return -RT_EINVAL;
         }
 
@@ -781,11 +1136,30 @@ static rt_err_t rt_serial_rx_enable(struct rt_device        *dev,
     if (serial->config.rx_bufsz < RT_SERIAL_RX_MINBUFSZ)
         serial->config.rx_bufsz = RT_SERIAL_RX_MINBUFSZ;
 
-    rx_fifo = (struct rt_serial_rx_fifo *) rt_malloc
-            (sizeof(struct rt_serial_rx_fifo) + serial->config.rx_bufsz);
+#ifdef RT_SERIAL_USING_DMA
+    if (serial->config.dma_ping_bufsz < RT_SERIAL_RX_MINBUFSZ / 2)
+        serial->config.dma_ping_bufsz = RT_SERIAL_RX_MINBUFSZ / 2;
 
+    dma_ping_offset = sizeof(struct rt_serial_rx_fifo) + serial->config.rx_bufsz;
+    rx_fifo_size = dma_ping_offset + RT_ALIGN(serial->config.dma_ping_bufsz, RT_CPU_CACHE_LINE_SZ) + RT_CPU_CACHE_LINE_SZ;
+#else
+    rx_fifo_size = sizeof(struct rt_serial_rx_fifo) + serial->config.rx_bufsz;
+#endif
+
+    rx_fifo = (struct rt_serial_rx_fifo *)rt_malloc(rx_fifo_size);
     RT_ASSERT(rx_fifo != RT_NULL);
-    rt_ringbuffer_init(&(rx_fifo->rb), rx_fifo->buffer, serial->config.rx_bufsz);
+    rt_memset(rx_fifo, RT_NULL, rx_fifo_size);
+
+    rt_ringbuffer_init(&rx_fifo->rb,
+                       (rt_uint8_t *)rx_fifo + sizeof(struct rt_serial_rx_fifo),
+                       serial->config.rx_bufsz);
+
+#ifdef RT_SERIAL_USING_DMA
+    dma_ping = (rt_uint8_t *)RT_ALIGN((rt_ubase_t)rx_fifo + dma_ping_offset, RT_CPU_CACHE_LINE_SZ);
+    rt_ringbuffer_init(&rx_fifo->dma_ping_rb,
+                       dma_ping,
+                       serial->config.dma_ping_bufsz);
+#endif
 
     serial->serial_rx = rx_fifo;
 
@@ -797,22 +1171,17 @@ static rt_err_t rt_serial_rx_enable(struct rt_device        *dev,
     {
         dev->open_flag |= RT_SERIAL_RX_NON_BLOCKING;
         /* Call the control() API to configure the serial device by RT_SERIAL_RX_NON_BLOCKING*/
-        serial->ops->control(serial,
-                            RT_DEVICE_CTRL_CONFIG,
-                            (void *) RT_SERIAL_RX_NON_BLOCKING);
-
-        return RT_EOK;
+        return serial->ops->control(serial, RT_DEVICE_CTRL_CONFIG, (void *)RT_SERIAL_RX_NON_BLOCKING);
     }
+
     /* When using RT_SERIAL_RX_BLOCKING, rt_completion_init() and rx_cpt_index are initialized */
     rx_fifo->rx_cpt_index = 0;
-    rt_completion_init(&(rx_fifo->rx_cpt));
+    rt_atomic_store(&rx_fifo->rx_timeout, RT_WAITING_FOREVER);
+
+    rt_completion_init(&rx_fifo->rx_cpt);
     dev->open_flag |= RT_SERIAL_RX_BLOCKING;
     /* Call the control() API to configure the serial device by RT_SERIAL_RX_BLOCKING*/
-    serial->ops->control(serial,
-                        RT_DEVICE_CTRL_CONFIG,
-                        (void *) RT_SERIAL_RX_BLOCKING);
-
-    return RT_EOK;
+    return serial->ops->control(serial, RT_DEVICE_CTRL_CONFIG, (void *)RT_SERIAL_RX_BLOCKING);
 }
 
 /**
@@ -821,8 +1190,8 @@ static rt_err_t rt_serial_rx_enable(struct rt_device        *dev,
   * @param rx_oflag The flag of that the serial port opens.
   * @return Return the status of the operation.
   */
-static rt_err_t rt_serial_rx_disable(struct rt_device        *dev,
-                                            rt_uint16_t       rx_oflag)
+static rt_err_t rt_serial_rx_disable(struct rt_device *dev,
+                                     rt_uint16_t rx_oflag)
 {
     struct rt_serial_device *serial;
     struct rt_serial_rx_fifo *rx_fifo;
@@ -834,27 +1203,30 @@ static rt_err_t rt_serial_rx_disable(struct rt_device        *dev,
     dev->read = RT_NULL;
 #endif
 
-    if (serial->serial_rx == RT_NULL) return RT_EOK;
-
-    do
-    {
-        if (rx_oflag == RT_SERIAL_RX_NON_BLOCKING)
-        {
-            dev->open_flag &= ~ RT_SERIAL_RX_NON_BLOCKING;
-            serial->ops->control(serial,
-                                RT_DEVICE_CTRL_CLR_INT,
-                                (void *)RT_SERIAL_RX_NON_BLOCKING);
-            break;
-        }
-
-        dev->open_flag &= ~ RT_SERIAL_RX_BLOCKING;
-        serial->ops->control(serial,
-                            RT_DEVICE_CTRL_CLR_INT,
-                            (void *)RT_SERIAL_RX_BLOCKING);
-    } while (0);
+    if (serial->serial_rx == RT_NULL)
+        return RT_EOK;
 
     rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
     RT_ASSERT(rx_fifo != RT_NULL);
+
+    if (rx_oflag == RT_SERIAL_RX_NON_BLOCKING)
+    {
+        dev->open_flag &= ~RT_SERIAL_RX_NON_BLOCKING;
+        /* disable ignore return value */
+        serial->ops->control(serial,
+                             RT_DEVICE_CTRL_CLR_INT,
+                             (void *)RT_SERIAL_RX_NON_BLOCKING);
+    }
+    else
+    {
+        rt_completion_done(&rx_fifo->rx_cpt);
+        dev->open_flag &= ~RT_SERIAL_RX_BLOCKING;
+        /* disable ignore return value */
+        serial->ops->control(serial,
+                             RT_DEVICE_CTRL_CLR_INT,
+                             (void *)RT_SERIAL_RX_BLOCKING);
+    }
+
     rt_free(rx_fifo);
     serial->serial_rx = RT_NULL;
 
@@ -867,8 +1239,8 @@ static rt_err_t rt_serial_rx_disable(struct rt_device        *dev,
   * @param rx_oflag The flag of that the serial port opens.
   * @return Return the status of the operation.
   */
-static rt_err_t rt_serial_tx_disable(struct rt_device        *dev,
-                                            rt_uint16_t       tx_oflag)
+static rt_err_t rt_serial_tx_disable(struct rt_device *dev,
+                                     rt_uint16_t tx_oflag)
 {
     struct rt_serial_device *serial;
     struct rt_serial_tx_fifo *tx_fifo;
@@ -880,35 +1252,33 @@ static rt_err_t rt_serial_tx_disable(struct rt_device        *dev,
     dev->write = RT_NULL;
 #endif
 
-    if (serial->serial_tx == RT_NULL) return RT_EOK;
+    if (serial->serial_tx == RT_NULL)
+        return RT_EOK;
 
     tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
     RT_ASSERT(tx_fifo != RT_NULL);
 
-    do
+    if (tx_oflag == RT_SERIAL_TX_NON_BLOCKING)
     {
-        if (tx_oflag == RT_SERIAL_TX_NON_BLOCKING)
-        {
-            dev->open_flag &= ~ RT_SERIAL_TX_NON_BLOCKING;
-
-            serial->ops->control(serial,
-                                RT_DEVICE_CTRL_CLR_INT,
-                                (void *)RT_SERIAL_TX_NON_BLOCKING);
-            break;
-        }
-
-        rt_completion_done(&(tx_fifo->tx_cpt));
-        dev->open_flag &= ~ RT_SERIAL_TX_BLOCKING;
+        dev->open_flag &= ~RT_SERIAL_TX_NON_BLOCKING;
+        /* disable ignore return value */
         serial->ops->control(serial,
-                            RT_DEVICE_CTRL_CLR_INT,
-                            (void *)RT_SERIAL_TX_BLOCKING);
-    } while (0);
+                             RT_DEVICE_CTRL_CLR_INT,
+                             (void *)RT_SERIAL_TX_NON_BLOCKING);
+    }
+    else
+    {
+        rt_completion_done(&tx_fifo->tx_cpt);
+        dev->open_flag &= ~RT_SERIAL_TX_BLOCKING;
+        /* disable ignore return value */
+        serial->ops->control(serial,
+                             RT_DEVICE_CTRL_CLR_INT,
+                             (void *)RT_SERIAL_TX_BLOCKING);
+    }
+
 
     rt_free(tx_fifo);
     serial->serial_tx = RT_NULL;
-
-    rt_memset(&serial->rx_notify, 0, sizeof(struct rt_device_notify));
-
     return RT_EOK;
 }
 
@@ -938,6 +1308,36 @@ static rt_err_t rt_serial_init(struct rt_device *dev)
 }
 
 /**
+  * @brief Close the serial device.
+  * @param dev The pointer of device driver structure
+  * @return Return the status of the operation.
+  */
+static rt_err_t rt_serial_close(struct rt_device *dev)
+{
+    struct rt_serial_device *serial;
+
+    RT_ASSERT(dev != RT_NULL);
+    serial = (struct rt_serial_device *)dev;
+
+    /* Disable serial receive mode. */
+    rt_serial_rx_disable(dev, dev->open_flag & (RT_SERIAL_RX_BLOCKING | RT_SERIAL_RX_NON_BLOCKING));
+    /* Disable serial tranmit mode. */
+    rt_serial_tx_disable(dev, dev->open_flag & (RT_SERIAL_TX_BLOCKING | RT_SERIAL_TX_NON_BLOCKING));
+
+    /* Clear the callback function */
+    serial->parent.rx_indicate = RT_NULL;
+    serial->parent.tx_complete = RT_NULL;
+
+    rt_memset(&serial->rx_notify, RT_NULL, sizeof(struct rt_device_notify));
+
+    /* Call the control() API to close the serial device. disable ignore return value */
+    serial->ops->control(serial, RT_DEVICE_CTRL_CLOSE, RT_NULL);
+    dev->flag &= ~RT_DEVICE_FLAG_ACTIVATED;
+
+    return RT_EOK;
+}
+
+/**
   * @brief Open the serial device.
   * @param dev The pointer of device driver structure
   * @param oflag The flag of that the serial port opens.
@@ -946,19 +1346,12 @@ static rt_err_t rt_serial_init(struct rt_device *dev)
 static rt_err_t rt_serial_open(struct rt_device *dev, rt_uint16_t oflag)
 {
     struct rt_serial_device *serial;
+    rt_err_t result = RT_EOK;
 
     RT_ASSERT(dev != RT_NULL);
     serial = (struct rt_serial_device *)dev;
 
-    /* Check that the device has been turned on */
-    if ((dev->open_flag) & (15 << 12))
-    {
-        LOG_D("(%s) serial device has already been opened, it will run in its original configuration", dev->parent.name);
-        return RT_EOK;
-    }
-
-    LOG_D("open serial device: 0x%08x with open flag: 0x%04x",
-        dev, oflag);
+    LOG_D("open serial device: 0x%08x with open flag: 0x%04x", dev, oflag);
 
     /* By default, the receive mode of a serial devide is RT_SERIAL_RX_NON_BLOCKING */
     if ((oflag & RT_SERIAL_RX_BLOCKING) == RT_SERIAL_RX_BLOCKING)
@@ -973,52 +1366,102 @@ static rt_err_t rt_serial_open(struct rt_device *dev, rt_uint16_t oflag)
         dev->open_flag |= RT_SERIAL_TX_BLOCKING;
 
     /* set steam flag */
-    if ((oflag & RT_DEVICE_FLAG_STREAM) ||
-        (dev->open_flag & RT_DEVICE_FLAG_STREAM))
+    if ((oflag & RT_DEVICE_FLAG_STREAM) || (dev->open_flag & RT_DEVICE_FLAG_STREAM))
         dev->open_flag |= RT_DEVICE_FLAG_STREAM;
 
     /* initialize the Rx structure according to open flag */
     if (serial->serial_rx == RT_NULL)
-        rt_serial_rx_enable(dev, dev->open_flag &
-                            (RT_SERIAL_RX_BLOCKING | RT_SERIAL_RX_NON_BLOCKING));
+    {
+        result = rt_serial_rx_enable(dev, dev->open_flag & (RT_SERIAL_RX_BLOCKING | RT_SERIAL_RX_NON_BLOCKING));
+        if (result != RT_EOK)
+        {
+            rt_serial_close(dev);
+            goto __exit;
+        }
+    }
 
     /* initialize the Tx structure according to open flag */
     if (serial->serial_tx == RT_NULL)
-        rt_serial_tx_enable(dev, dev->open_flag &
-                            (RT_SERIAL_TX_BLOCKING | RT_SERIAL_TX_NON_BLOCKING));
+    {
+        result = rt_serial_tx_enable(dev, dev->open_flag & (RT_SERIAL_TX_BLOCKING | RT_SERIAL_TX_NON_BLOCKING));
+        if (result != RT_EOK)
+        {
+            rt_serial_close(dev);
+            goto __exit;
+        }
+    }
 
-    return RT_EOK;
+__exit:
+    return result;
 }
 
 
-/**
-  * @brief Close the serial device.
-  * @param dev The pointer of device driver structure
-  * @return Return the status of the operation.
-  */
-static rt_err_t rt_serial_close(struct rt_device *dev)
+static void _serial_rx_flush(struct rt_serial_device *serial)
 {
-    struct rt_serial_device *serial;
+    rt_base_t level;
+    struct rt_serial_rx_fifo *rx_fifo;
+    RT_ASSERT(serial != RT_NULL);
 
-    RT_ASSERT(dev != RT_NULL);
-    serial = (struct rt_serial_device *)dev;
+    if (serial->config.rx_bufsz == 0)
+    {
+        rt_uint32_t rx_flush_limit = 0xFFFFFFF;
+        while (serial->ops->getc(serial) != -1 && rx_flush_limit > 0)
+        {
+            rx_flush_limit--;
+        }
+    }
+    else
+    {
+        rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+        RT_ASSERT(rx_fifo != RT_NULL);
 
-    /* this device has more reference count */
-    if (dev->ref_count > 1) return -RT_ERROR;
-    /* Disable serial receive mode. */
-    rt_serial_rx_disable(dev, dev->open_flag &
-                        (RT_SERIAL_RX_BLOCKING | RT_SERIAL_RX_NON_BLOCKING));
-    /* Disable serial tranmit mode. */
-    rt_serial_tx_disable(dev, dev->open_flag &
-                        (RT_SERIAL_TX_BLOCKING | RT_SERIAL_TX_NON_BLOCKING));
+        level = rt_spin_lock_irqsave(&serial->spinlock);
+        rt_completion_wait(&rx_fifo->rx_cpt, 0);
+        rt_ringbuffer_reset(&rx_fifo->rb);
+        rx_fifo->rx_cpt_index = 0;
+#ifdef RT_SERIAL_USING_DMA
+        rt_serial_update_read_index(&rx_fifo->dma_ping_rb, rt_ringbuffer_get_size(&rx_fifo->dma_ping_rb));
+#endif
+        rt_spin_unlock_irqrestore(&serial->spinlock, level);
+    }
+}
 
-    /* Clear the callback function */
-    serial->parent.rx_indicate = RT_NULL;
-    serial->parent.tx_complete = RT_NULL;
+static void _serial_tx_flush(struct rt_serial_device *serial)
+{
+    struct rt_serial_tx_fifo *tx_fifo;
+    RT_ASSERT(serial != RT_NULL);
 
-    /* Call the control() API to close the serial device */
-    serial->ops->control(serial, RT_DEVICE_CTRL_CLOSE, RT_NULL);
-    dev->flag &= ~RT_DEVICE_FLAG_ACTIVATED;
+    if (serial->config.tx_bufsz != 0)
+    {
+        tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+        RT_ASSERT(tx_fifo != RT_NULL);
+
+        if (rt_atomic_load(&tx_fifo->activated))
+        {
+            rt_completion_wait(&tx_fifo->tx_cpt, RT_WAITING_FOREVER);
+        }
+    }
+}
+
+static rt_err_t _serial_get_unread_bytes_count(struct rt_serial_device *serial, rt_ssize_t *unread_bytes)
+{
+    rt_base_t level;
+    struct rt_serial_rx_fifo *rx_fifo;
+    RT_ASSERT(serial != RT_NULL);
+
+    if (serial->config.rx_bufsz == 0)
+    {
+        LOG_W("get unread bytes count not support in poll mode.");
+        *unread_bytes = -1;
+        return -RT_EPERM;
+    }
+
+    rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+    RT_ASSERT(rx_fifo != RT_NULL);
+
+    level = RT_SERIAL_FIFO_LOCK(&serial->spinlock);
+    *unread_bytes = rt_ringbuffer_data_len(&rx_fifo->rb);
+    RT_SERIAL_FIFO_UNLOCK(&serial->spinlock, level);
 
     return RT_EOK;
 }
@@ -1030,28 +1473,27 @@ struct speed_baudrate_item
     int baudrate;
 };
 
-const static struct speed_baudrate_item _tbl[] =
-{
-    {B2400, BAUD_RATE_2400},
-    {B4800, BAUD_RATE_4800},
-    {B9600, BAUD_RATE_9600},
-    {B19200, BAUD_RATE_19200},
-    {B38400, BAUD_RATE_38400},
-    {B57600, BAUD_RATE_57600},
-    {B115200, BAUD_RATE_115200},
-    {B230400, BAUD_RATE_230400},
-    {B460800, BAUD_RATE_460800},
-    {B500000, BAUD_RATE_500000},
-    {B921600, BAUD_RATE_921600},
-    {B2000000, BAUD_RATE_2000000},
-    {B3000000, BAUD_RATE_3000000},
+const static struct speed_baudrate_item _tbl[] = {
+    { B2400, BAUD_RATE_2400 },
+    { B4800, BAUD_RATE_4800 },
+    { B9600, BAUD_RATE_9600 },
+    { B19200, BAUD_RATE_19200 },
+    { B38400, BAUD_RATE_38400 },
+    { B57600, BAUD_RATE_57600 },
+    { B115200, BAUD_RATE_115200 },
+    { B230400, BAUD_RATE_230400 },
+    { B460800, BAUD_RATE_460800 },
+    { B500000, BAUD_RATE_500000 },
+    { B921600, BAUD_RATE_921600 },
+    { B2000000, BAUD_RATE_2000000 },
+    { B3000000, BAUD_RATE_3000000 },
 };
 
 static speed_t _get_speed(int baudrate)
 {
     int index;
 
-    for (index = 0; index < sizeof(_tbl)/sizeof(_tbl[0]); index ++)
+    for (index = 0; index < sizeof(_tbl) / sizeof(_tbl[0]); index++)
     {
         if (_tbl[index].baudrate == baudrate)
             return _tbl[index].speed;
@@ -1064,7 +1506,7 @@ static int _get_baudrate(speed_t speed)
 {
     int index;
 
-    for (index = 0; index < sizeof(_tbl)/sizeof(_tbl[0]); index ++)
+    for (index = 0; index < sizeof(_tbl) / sizeof(_tbl[0]); index++)
     {
         if (_tbl[index].speed == speed)
             return _tbl[index].baudrate;
@@ -1075,46 +1517,34 @@ static int _get_baudrate(speed_t speed)
 
 static void _tc_flush(struct rt_serial_device *serial, int queue)
 {
-    rt_base_t level;
-    int ch = -1;
-    struct rt_serial_rx_fifo *rx_fifo = RT_NULL;
-    struct rt_device *device = RT_NULL;
-
     RT_ASSERT(serial != RT_NULL);
 
-    device = &(serial->parent);
-    rx_fifo = (struct rt_serial_rx_fifo *) serial->serial_rx;
-
-    switch(queue)
+    if (queue == TCIFLUSH || queue == TCIOFLUSH)
     {
-        case TCIFLUSH:
-        case TCIOFLUSH:
-            RT_ASSERT(rx_fifo != RT_NULL);
-
-            if((device->open_flag & RT_DEVICE_FLAG_INT_RX) || (device->open_flag & RT_DEVICE_FLAG_DMA_RX))
-            {
-                RT_ASSERT(RT_NULL != rx_fifo);
-                level = rt_hw_interrupt_disable();
-                rx_fifo->rx_cpt_index = 0;
-                rt_hw_interrupt_enable(level);
-            }
-            else
-            {
-                while (1)
-                {
-                    ch = serial->ops->getc(serial);
-                    if (ch == -1) break;
-                }
-            }
-
-            break;
-
-        case TCOFLUSH:
-            break;
+        _serial_rx_flush(serial);
     }
 
+    if (queue == TCOFLUSH || queue == TCIOFLUSH)
+    {
+        _serial_tx_flush(serial);
+    }
 }
 #endif /* RT_USING_POSIX_TERMIOS */
+
+#ifdef RT_SERIAL_USING_DMA
+/**
+ * @brief Check whether one serial RX DMA event mode value is valid.
+ * @param mode RX DMA event mode value.
+ * @return RT_TRUE if the mode value is valid.
+ */
+static rt_bool_t rt_serial_rx_dma_event_mode_valid(enum rt_serial_rx_dma_event_mode mode)
+{
+    return ((mode == RT_SERIAL_RX_DMA_EVENT_AUTO) ||
+            (mode == RT_SERIAL_RX_DMA_EVENT_NONE) ||
+            (mode == RT_SERIAL_RX_DMA_EVENT_FULL_ONLY) ||
+            (mode == RT_SERIAL_RX_DMA_EVENT_HALF_FULL)) ? RT_TRUE : RT_FALSE;
+}
+#endif /* RT_SERIAL_USING_DMA */
 
 /**
   * @brief Control the serial device.
@@ -1124,8 +1554,8 @@ static void _tc_flush(struct rt_serial_device *serial, int queue)
   * @return Return the status of the operation.
   */
 static rt_err_t rt_serial_control(struct rt_device *dev,
-                                  int               cmd,
-                                  void             *args)
+                                  int cmd,
+                                  void *args)
 {
     rt_err_t ret = RT_EOK;
     struct rt_serial_device *serial;
@@ -1133,256 +1563,447 @@ static rt_err_t rt_serial_control(struct rt_device *dev,
     RT_ASSERT(dev != RT_NULL);
     serial = (struct rt_serial_device *)dev;
 
-    switch (cmd)
+    switch ((rt_ubase_t)cmd)
     {
-        case RT_DEVICE_CTRL_SUSPEND:
-            /* suspend device */
-            dev->flag |= RT_DEVICE_FLAG_SUSPENDED;
-            break;
+    case RT_DEVICE_CTRL_SUSPEND:
+        /* suspend device */
+        dev->flag |= RT_DEVICE_FLAG_SUSPENDED;
+        break;
 
-        case RT_DEVICE_CTRL_RESUME:
-            /* resume device */
-            dev->flag &= ~RT_DEVICE_FLAG_SUSPENDED;
-            break;
+    case RT_DEVICE_CTRL_RESUME:
+        /* resume device */
+        dev->flag &= ~RT_DEVICE_FLAG_SUSPENDED;
+        break;
 
-        case RT_DEVICE_CTRL_CONFIG:
-            if (args != RT_NULL)
+    case RT_DEVICE_CTRL_CONFIG:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            struct serial_configure *pconfig = (struct serial_configure *)args;
+#ifdef RT_SERIAL_USING_DMA
+            if (rt_serial_rx_dma_event_mode_valid(pconfig->rx_dma_event_mode) != RT_TRUE)
             {
-                struct serial_configure *pconfig = (struct serial_configure *) args;
-                if (((pconfig->rx_bufsz != serial->config.rx_bufsz) || (pconfig->tx_bufsz != serial->config.tx_bufsz))
-                        && serial->parent.ref_count)
-                {
-                    /*can not change buffer size*/
-                    return -RT_EBUSY;
-                }
-                /* set serial configure */
-                serial->config = *pconfig;
-                serial->ops->configure(serial, (struct serial_configure *) args);
+                ret = -RT_EINVAL;
+                break;
             }
-            break;
-        case RT_DEVICE_CTRL_NOTIFY_SET:
-            if (args)
-            {
-                rt_memcpy(&serial->rx_notify, args, sizeof(struct rt_device_notify));
-            }
-            break;
+#endif /* RT_SERIAL_USING_DMA */
 
-        case RT_DEVICE_CTRL_CONSOLE_OFLAG:
-            if (args)
+            if (((pconfig->rx_bufsz != serial->config.rx_bufsz) || (pconfig->tx_bufsz != serial->config.tx_bufsz)
+#ifdef RT_SERIAL_USING_DMA
+                 || (pconfig->dma_ping_bufsz != serial->config.dma_ping_bufsz)
+                 || (pconfig->rx_dma_event_mode != serial->config.rx_dma_event_mode)
+#endif /* RT_SERIAL_USING_DMA */
+                     ) &&
+                serial->parent.ref_count != 0)
             {
-                *(rt_uint16_t*)args = RT_DEVICE_FLAG_RDWR | RT_DEVICE_FLAG_INT_RX | RT_DEVICE_FLAG_STREAM;
+                /* can not change buffer or DMA event configuration while opened */
+                ret = -RT_EBUSY;
+                break;
             }
-            break;
+
+            if (pconfig->baud_rate == 0)
+            {
+                ret = -RT_EINVAL;
+                break;
+            }
+
+            if (serial->ops == RT_NULL || serial->ops->configure == RT_NULL)
+            {
+                ret = -RT_ENOSYS;
+                break;
+            }
+
+            ret = serial->ops->configure(serial, pconfig);
+            if (ret != RT_EOK)
+            {
+                break;
+            }
+            /* set serial configure */
+            serial->config = *pconfig;
+        }
+        break;
+    case RT_SERIAL_CTRL_GET_CONFIG:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            struct serial_configure *pconfig = (struct serial_configure *)args;
+            *pconfig = serial->config;
+        }
+        break;
+    case RT_DEVICE_CTRL_NOTIFY_SET:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            rt_memcpy(&serial->rx_notify, args, sizeof(struct rt_device_notify));
+        }
+        break;
+
+    case RT_DEVICE_CTRL_CONSOLE_OFLAG:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            *(rt_uint16_t *)args = RT_DEVICE_FLAG_RDWR | RT_SERIAL_RX_BLOCKING | RT_SERIAL_TX_BLOCKING | RT_DEVICE_FLAG_STREAM;
+        }
+        break;
+
+    /* Call before rt_device_read */
+    case RT_SERIAL_CTRL_SET_RX_TIMEOUT:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            if (serial->config.rx_bufsz == 0)
+            {
+                ret = -RT_EPERM;
+                break;
+            }
+
+            struct rt_serial_rx_fifo *rx_fifo = RT_NULL;
+            rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+            RT_ASSERT(rx_fifo != RT_NULL);
+
+            rt_atomic_store(&rx_fifo->rx_timeout, *(rt_int32_t *)args);
+        }
+        break;
+
+    /* Call before rt_device_write */
+    case RT_SERIAL_CTRL_SET_TX_TIMEOUT:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            if (serial->config.tx_bufsz == 0)
+            {
+                ret = -RT_EPERM;
+                break;
+            }
+
+            struct rt_serial_tx_fifo *tx_fifo = RT_NULL;
+            tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+            RT_ASSERT(tx_fifo != RT_NULL);
+
+            rt_atomic_store(&tx_fifo->tx_timeout, *(rt_int32_t *)args);
+        }
+        break;
+
+    case RT_SERIAL_CTRL_GET_RX_TIMEOUT:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            if (serial->config.rx_bufsz == 0)
+            {
+                ret = -RT_EPERM;
+                break;
+            }
+
+            struct rt_serial_rx_fifo *rx_fifo = RT_NULL;
+            rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+            RT_ASSERT(rx_fifo != RT_NULL);
+
+            *(rt_int32_t *)args = rt_atomic_load(&rx_fifo->rx_timeout);
+        }
+        break;
+
+    case RT_SERIAL_CTRL_GET_TX_TIMEOUT:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            if (serial->config.tx_bufsz == 0)
+            {
+                ret = -RT_EPERM;
+                break;
+            }
+
+            struct rt_serial_tx_fifo *tx_fifo = RT_NULL;
+            tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+            RT_ASSERT(tx_fifo != RT_NULL);
+
+            *(rt_int32_t *)args = rt_atomic_load(&tx_fifo->tx_timeout);
+        }
+        break;
+
+    /* Discard all data */
+    case RT_SERIAL_CTRL_RX_FLUSH:
+        _serial_rx_flush(serial);
+        break;
+
+    /* Blocking and wait for the send buffer data to be sent. */
+    case RT_SERIAL_CTRL_TX_FLUSH:
+        _serial_tx_flush(serial);
+        break;
+
+    /* get unread bytes count. */
+    case RT_SERIAL_CTRL_GET_UNREAD_BYTES_COUNT:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            ret = _serial_get_unread_bytes_count(serial, (rt_ssize_t *)args);
+        }
+        break;
+
 #ifdef RT_USING_POSIX_STDIO
 #ifdef RT_USING_POSIX_TERMIOS
-        case TCGETA:
+    case TCGETA:
+    case TCGETS:
+    {
+        struct termios *tio = (struct termios *)args;
+        if (tio == RT_NULL)
+            return -RT_EINVAL;
+
+        tio->c_iflag = 0;
+        tio->c_oflag = 0;
+        tio->c_lflag = 0;
+
+        /* update oflag for console device */
+        if (rt_console_get_device() == dev)
+            tio->c_oflag = OPOST | ONLCR;
+
+        /* set cflag */
+        tio->c_cflag = 0;
+        if (serial->config.data_bits == DATA_BITS_5)
+            tio->c_cflag = CS5;
+        else if (serial->config.data_bits == DATA_BITS_6)
+            tio->c_cflag = CS6;
+        else if (serial->config.data_bits == DATA_BITS_7)
+            tio->c_cflag = CS7;
+        else if (serial->config.data_bits == DATA_BITS_8)
+            tio->c_cflag = CS8;
+
+        if (serial->config.stop_bits == STOP_BITS_2)
+            tio->c_cflag |= CSTOPB;
+
+        if (serial->config.parity == PARITY_EVEN)
+            tio->c_cflag |= PARENB;
+        else if (serial->config.parity == PARITY_ODD)
+            tio->c_cflag |= (PARODD | PARENB);
+
+        if (serial->config.flowcontrol == RT_SERIAL_FLOWCONTROL_CTSRTS)
+            tio->c_cflag |= CRTSCTS;
+
+        cfsetospeed(tio, _get_speed(serial->config.baud_rate));
+    }
+    break;
+
+    case TCSETAW:
+    case TCSETAF:
+    case TCSETA:
+    case TCSETSW:
+    case TCSETSF:
+    case TCSETS:
+    {
+        int baudrate;
+        struct serial_configure config;
+
+        struct termios *tio = (struct termios *)args;
+        if (tio == RT_NULL)
+            return -RT_EINVAL;
+
+        config = serial->config;
+
+        baudrate = _get_baudrate(cfgetospeed(tio));
+        if (baudrate == 0)
+        {
+            ret = -RT_EINVAL;
+            break;
+        }
+        config.baud_rate = baudrate;
+
+        switch (tio->c_cflag & CSIZE)
+        {
+        case CS5:
+            config.data_bits = DATA_BITS_5;
+            break;
+        case CS6:
+            config.data_bits = DATA_BITS_6;
+            break;
+        case CS7:
+            config.data_bits = DATA_BITS_7;
+            break;
+        default:
+            config.data_bits = DATA_BITS_8;
+            break;
+        }
+
+        if (tio->c_cflag & CSTOPB)
+            config.stop_bits = STOP_BITS_2;
+        else
+            config.stop_bits = STOP_BITS_1;
+
+        if (tio->c_cflag & PARENB)
+        {
+            if (tio->c_cflag & PARODD)
+                config.parity = PARITY_ODD;
+            else
+                config.parity = PARITY_EVEN;
+        }
+        else
+            config.parity = PARITY_NONE;
+
+        if (tio->c_cflag & CRTSCTS)
+            config.flowcontrol = RT_SERIAL_FLOWCONTROL_CTSRTS;
+        else
+            config.flowcontrol = RT_SERIAL_FLOWCONTROL_NONE;
+
+        /* Software-only termios changes must not reset the UART FIFO. */
+        if (rt_memcmp(&config, &serial->config, sizeof(config)) != 0)
+        {
+            if (serial->ops == RT_NULL || serial->ops->configure == RT_NULL)
             {
-                struct termios *tio = (struct termios*)args;
-                if (tio == RT_NULL) return -RT_EINVAL;
-
-                tio->c_iflag = 0;
-                tio->c_oflag = 0;
-                tio->c_lflag = 0;
-
-                /* update oflag for console device */
-                if (rt_console_get_device() == dev)
-                    tio->c_oflag = OPOST | ONLCR;
-
-                /* set cflag */
-                tio->c_cflag = 0;
-                if (serial->config.data_bits == DATA_BITS_5)
-                    tio->c_cflag = CS5;
-                else if (serial->config.data_bits == DATA_BITS_6)
-                    tio->c_cflag = CS6;
-                else if (serial->config.data_bits == DATA_BITS_7)
-                    tio->c_cflag = CS7;
-                else if (serial->config.data_bits == DATA_BITS_8)
-                    tio->c_cflag = CS8;
-
-                if (serial->config.stop_bits == STOP_BITS_2)
-                    tio->c_cflag |= CSTOPB;
-
-                if (serial->config.parity == PARITY_EVEN)
-                    tio->c_cflag |= PARENB;
-                else if (serial->config.parity == PARITY_ODD)
-                    tio->c_cflag |= (PARODD | PARENB);
-
-                if (serial->config.flowcontrol == RT_SERIAL_FLOWCONTROL_CTSRTS)
-                    tio->c_cflag |= CRTSCTS;
-
-                cfsetospeed(tio, _get_speed(serial->config.baud_rate));
+                ret = -RT_ENOSYS;
+                break;
             }
-            break;
-
-        case TCSETAW:
-        case TCSETAF:
-        case TCSETA:
+            ret = serial->ops->configure(serial, &config);
+            if (ret != RT_EOK)
             {
-                int baudrate;
-                struct serial_configure config;
-
-                struct termios *tio = (struct termios*)args;
-                if (tio == RT_NULL) return -RT_EINVAL;
-
-                config = serial->config;
-
-                baudrate = _get_baudrate(cfgetospeed(tio));
-                config.baud_rate = baudrate;
-
-                switch (tio->c_cflag & CSIZE)
-                {
-                case CS5:
-                    config.data_bits = DATA_BITS_5;
-                    break;
-                case CS6:
-                    config.data_bits = DATA_BITS_6;
-                    break;
-                case CS7:
-                    config.data_bits = DATA_BITS_7;
-                    break;
-                default:
-                    config.data_bits = DATA_BITS_8;
-                    break;
-                }
-
-                if (tio->c_cflag & CSTOPB) config.stop_bits = STOP_BITS_2;
-                else config.stop_bits = STOP_BITS_1;
-
-                if (tio->c_cflag & PARENB)
-                {
-                    if (tio->c_cflag & PARODD) config.parity = PARITY_ODD;
-                    else config.parity = PARITY_EVEN;
-                }
-                else config.parity = PARITY_NONE;
-
-                if (tio->c_cflag & CRTSCTS) config.flowcontrol = RT_SERIAL_FLOWCONTROL_CTSRTS;
-                else config.flowcontrol = RT_SERIAL_FLOWCONTROL_NONE;
-
-                /* set serial configure */
-                serial->config = config;
-                serial->ops->configure(serial, &config);
+                break;
             }
-            break;
-        case TCFLSH:
-            {
-                int queue = (int)args;
+            /* set serial configure */
+            serial->config = config;
+        }
+    }
+    break;
+    case TCFLSH:
+    {
+        int queue = (int)args;
 
-                _tc_flush(serial, queue);
-            }
+        _tc_flush(serial, queue);
+    }
 
-            break;
-        case TCXONC:
-            break;
+    break;
+    case TCXONC:
+        break;
 #endif /*RT_USING_POSIX_TERMIOS*/
-        case TIOCSWINSZ:
-            {
-                struct winsize* p_winsize;
+    case TIOCSWINSZ:
+    {
+        struct winsize *p_winsize;
 
-                p_winsize = (struct winsize*)args;
-                rt_kprintf("\x1b[8;%d;%dt", p_winsize->ws_col, p_winsize->ws_row);
-            }
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
             break;
-        case TIOCGWINSZ:
-            {
-                struct winsize* p_winsize;
-                p_winsize = (struct winsize*)args;
+        }
+        p_winsize = (struct winsize *)args;
+        rt_kprintf("\x1b[8;%d;%dt", p_winsize->ws_col, p_winsize->ws_row);
+    }
+    break;
+    case TIOCGWINSZ:
+    {
+        struct winsize *winsize = (struct winsize *)args;
+        char response[32] = { 0 };
+        const char query[] = "\033[18t";
+        rt_tick_t start_tick;
+        rt_size_t i = 0;
+        unsigned long rows, columns;
+        char *end;
+        rt_int32_t old_rx_timeout;
+        rt_int32_t no_wait_timeout = RT_WAITING_NO;
+        rt_bool_t rx_timeout_changed = RT_FALSE;
 
-                if(rt_thread_self() != rt_thread_find(FINSH_THREAD_NAME))
+        if (winsize == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+            break;
+        }
+
+        rt_memset(winsize, 0, sizeof(*winsize));
+        winsize->ws_row = 24;
+        winsize->ws_col = 80;
+
+        /* A blocking serial read waits forever if the terminal does not
+         * answer; make the query non-blocking for its duration. */
+        if (rt_device_control(dev, RT_SERIAL_CTRL_GET_RX_TIMEOUT, &old_rx_timeout) == RT_EOK &&
+            rt_device_control(dev, RT_SERIAL_CTRL_SET_RX_TIMEOUT, &no_wait_timeout) == RT_EOK)
+        {
+            rx_timeout_changed = RT_TRUE;
+        }
+
+        rt_device_write(dev, -1, query, sizeof(query) - 1);
+
+        start_tick = rt_tick_get();
+        while (i < sizeof(response) - 1 &&
+               rt_tick_get_delta(start_tick) < rt_tick_from_millisecond(200))
+        {
+            if (rt_device_read(dev, -1, &response[i], 1) == 1)
+            {
+                if (response[i++] == 't')
                 {
-                    /* only can be used in tshell thread; otherwise, return default size */
-                    p_winsize->ws_col = 80;
-                    p_winsize->ws_row = 24;
+                    break;
                 }
-                else
-                {
-                    #include <shell.h>
-                    #define _TIO_BUFLEN 20
-                    char _tio_buf[_TIO_BUFLEN];
-                    unsigned char cnt1, cnt2, cnt3, i;
-                    char row_s[4], col_s[4];
-                    char *p;
-
-                    rt_memset(_tio_buf, 0, _TIO_BUFLEN);
-
-                    /* send the command to terminal for getting the window size of the terminal */
-                    rt_kprintf("\033[18t");
-
-                    /* waiting for the response from the terminal */
-                    i = 0;
-                    while(i < _TIO_BUFLEN)
-                    {
-                        _tio_buf[i] = finsh_getchar();
-                        if(_tio_buf[i] != 't')
-                        {
-                            i ++;
-                        }
-                        else
-                        {
-                            break;
-                        }
-                    }
-                    if(i == _TIO_BUFLEN)
-                    {
-                        /* buffer overloaded, and return default size */
-                        p_winsize->ws_col = 80;
-                        p_winsize->ws_row = 24;
-                        break;
-                    }
-
-                    /* interpreting data eg: "\033[8;1;15t" which means row is 1 and col is 15 (unit: size of ONE character) */
-                    rt_memset(row_s,0,4);
-                    rt_memset(col_s,0,4);
-                    cnt1 = 0;
-                    while(cnt1 < _TIO_BUFLEN && _tio_buf[cnt1] != ';')
-                    {
-                        cnt1++;
-                    }
-                    cnt2 = ++cnt1;
-                    while(cnt2 < _TIO_BUFLEN && _tio_buf[cnt2] != ';')
-                    {
-                        cnt2++;
-                    }
-                    p = row_s;
-                    while(cnt1 < cnt2)
-                    {
-                        *p++ = _tio_buf[cnt1++];
-                    }
-                    p = col_s;
-                    cnt2++;
-                    cnt3 = rt_strlen(_tio_buf) - 1;
-                    while(cnt2 < cnt3)
-                    {
-                        *p++ = _tio_buf[cnt2++];
-                    }
-
-                    /* load the window size date */
-                    p_winsize->ws_col = atoi(col_s);
-                    p_winsize->ws_row = atoi(row_s);
-                #undef _TIO_BUFLEN
-                }
-
-                p_winsize->ws_xpixel = 0;/* unused */
-                p_winsize->ws_ypixel = 0;/* unused */
             }
-            break;
-        case FIONREAD:
+            else
             {
-                rt_size_t recved = 0;
-                rt_base_t level;
-                struct rt_serial_rx_fifo * rx_fifo = (struct rt_serial_rx_fifo *) serial->serial_rx;
-
-                level = rt_hw_interrupt_disable();
-                recved = rt_ringbuffer_data_len(&(rx_fifo->rb));
-                rt_hw_interrupt_enable(level);
-
-                *(rt_size_t *)args = recved;
+                rt_thread_mdelay(1);
             }
+        }
+
+        if (rx_timeout_changed)
+        {
+            rt_device_control(dev, RT_SERIAL_CTRL_SET_RX_TIMEOUT, &old_rx_timeout);
+        }
+
+        if (rt_memcmp(response, "\033[8;", 4) != 0)
+        {
             break;
+        }
+        rows = strtoul(response + 4, &end, 10);
+        if (*end != ';')
+        {
+            break;
+        }
+        columns = strtoul(end + 1, &end, 10);
+        if (*end == 't' && end[1] == '\0' &&
+            rows != 0 && rows <= 999 && columns != 0 && columns <= 999)
+        {
+            winsize->ws_row = rows;
+            winsize->ws_col = columns;
+        }
+    }
+    break;
+    case FIONREAD:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            rt_ssize_t unread_bytes = 0;
+            ret = _serial_get_unread_bytes_count(serial, &unread_bytes);
+            if (ret == RT_EOK)
+                *(int *)args = (int)unread_bytes;
+            else
+                *(int *)args = 0;
+        }
+        break;
 #endif /* RT_USING_POSIX_STDIO */
-        default :
-            /* control device */
-            ret = serial->ops->control(serial, cmd, args);
-            break;
+    default:
+        /* control device */
+        ret = serial->ops->control(serial, cmd, args);
+        break;
     }
 
     return ret;
@@ -1390,14 +2011,15 @@ static rt_err_t rt_serial_control(struct rt_device *dev,
 
 #ifdef RT_USING_DEVICE_OPS
 static rt_ssize_t rt_serial_read(struct rt_device *dev,
-                                rt_off_t          pos,
-                                void             *buffer,
-                                rt_size_t         size)
+                                 rt_off_t pos,
+                                 void *buffer,
+                                 rt_size_t size)
 {
     struct rt_serial_device *serial;
 
     RT_ASSERT(dev != RT_NULL);
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
 
     serial = (struct rt_serial_device *)dev;
 
@@ -1411,19 +2033,20 @@ static rt_ssize_t rt_serial_read(struct rt_device *dev,
 
 
 static rt_ssize_t rt_serial_write(struct rt_device *dev,
-                                 rt_off_t          pos,
-                                 const void       *buffer,
-                                 rt_size_t         size)
+                                  rt_off_t pos,
+                                  const void *buffer,
+                                  rt_size_t size)
 {
     struct rt_serial_device *serial;
     struct rt_serial_tx_fifo *tx_fifo;
 
     RT_ASSERT(dev != RT_NULL);
-    if (size == 0) return 0;
+    if (size == 0)
+        return 0;
 
     serial = (struct rt_serial_device *)dev;
     RT_ASSERT((serial != RT_NULL) && (buffer != RT_NULL));
-    tx_fifo = (struct rt_serial_tx_fifo *) serial->serial_tx;
+    tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
 
     if (serial->config.tx_bufsz == 0)
     {
@@ -1432,6 +2055,7 @@ static rt_ssize_t rt_serial_write(struct rt_device *dev,
 
     if (dev->open_flag & RT_SERIAL_TX_BLOCKING)
     {
+        RT_ASSERT(tx_fifo != RT_NULL);
         if ((tx_fifo->rb.buffer_ptr) == RT_NULL)
         {
             return _serial_fifo_tx_blocking_nbuf(dev, pos, buffer, size);
@@ -1443,8 +2067,7 @@ static rt_ssize_t rt_serial_write(struct rt_device *dev,
     return _serial_fifo_tx_nonblocking(dev, pos, buffer, size);
 }
 
-const static struct rt_device_ops serial_ops =
-{
+const static struct rt_device_ops serial_ops = {
     rt_serial_init,
     rt_serial_open,
     rt_serial_close,
@@ -1463,39 +2086,113 @@ const static struct rt_device_ops serial_ops =
   * @return Return the status of the operation.
   */
 rt_err_t rt_hw_serial_register(struct rt_serial_device *serial,
-                               const char              *name,
-                               rt_uint32_t              flag,
-                               void                    *data)
+                               const char *name,
+                               rt_uint32_t flag,
+                               void *data)
 {
     rt_err_t ret;
     struct rt_device *device;
     RT_ASSERT(serial != RT_NULL);
 
-    device = &(serial->parent);
+    rt_spin_lock_init(&serial->spinlock);
 
-    device->type        = RT_Device_Class_Char;
+    device = &serial->parent;
+
+    device->type = RT_Device_Class_Char;
     device->rx_indicate = RT_NULL;
     device->tx_complete = RT_NULL;
 
 #ifdef RT_USING_DEVICE_OPS
-    device->ops         = &serial_ops;
+    device->ops = &serial_ops;
 #else
-    device->init        = rt_serial_init;
-    device->open        = rt_serial_open;
-    device->close       = rt_serial_close;
-    device->read        = RT_NULL;
-    device->write       = RT_NULL;
-    device->control     = rt_serial_control;
+    device->init = rt_serial_init;
+    device->open = rt_serial_open;
+    device->close = rt_serial_close;
+    device->read = RT_NULL;
+    device->write = RT_NULL;
+    device->control = rt_serial_control;
 #endif
-    device->user_data   = data;
+    device->user_data = data;
 
     /* register a character device */
     ret = rt_device_register(device, name, flag);
 
 #ifdef RT_USING_POSIX_STDIO
     /* set fops */
-    device->fops        = &_serial_fops;
+    device->fops = &_serial_fops;
 #endif
+    return ret;
+}
+
+/**
+  * @brief ISR for serial interrupt
+  * @param serial RT-thread serial device.
+  * @param event ISR event type.
+  */
+rt_err_t rt_hw_serial_control_isr(struct rt_serial_device *serial, int cmd, void *args)
+{
+    RT_ASSERT(serial != RT_NULL);
+    rt_err_t ret = RT_EOK;
+
+    switch (cmd)
+    {
+    case RT_HW_SERIAL_CTRL_PUTC:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            struct rt_serial_rx_fifo *rx_fifo = RT_NULL;
+            rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+            RT_ASSERT(rx_fifo != RT_NULL);
+
+#ifdef RT_SERIAL_BUF_STRATEGY_DROP
+            rt_ringbuffer_putchar(&rx_fifo->rb, *(rt_uint8_t *)args);
+#else
+            rt_ringbuffer_putchar_force(&rx_fifo->rb, *(rt_uint8_t *)args);
+#endif /* RT_SERIAL_BUF_STRATEGY_DROP */
+        }
+        break;
+
+    case RT_HW_SERIAL_CTRL_GETC:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            struct rt_serial_tx_fifo *tx_fifo = RT_NULL;
+            tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+            RT_ASSERT(tx_fifo != RT_NULL);
+            if (rt_ringbuffer_getchar(&tx_fifo->rb, (rt_uint8_t *)args) == 0)
+            {
+                ret = -RT_EEMPTY;
+            }
+        }
+        break;
+
+#ifdef RT_SERIAL_USING_DMA
+    case RT_HW_SERIAL_CTRL_GET_DMA_PING_BUF:
+        if (args == RT_NULL)
+        {
+            ret = -RT_EINVAL;
+        }
+        else
+        {
+            struct rt_serial_rx_fifo *rx_fifo = RT_NULL;
+            rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+            RT_ASSERT(rx_fifo != RT_NULL);
+            *(rt_uint8_t **)args = rx_fifo->dma_ping_rb.buffer_ptr;
+        }
+        break;
+#endif
+
+    default:
+        ret = -RT_EINVAL;
+        break;
+    }
+
     return ret;
 }
 
@@ -1510,133 +2207,194 @@ void rt_hw_serial_isr(struct rt_serial_device *serial, int event)
 
     switch (event & 0xff)
     {
-        /* Interrupt receive event */
-        case RT_SERIAL_EVENT_RX_IND:
-        case RT_SERIAL_EVENT_RX_DMADONE:
+    /* Interrupt receive event */
+    case RT_SERIAL_EVENT_RX_IND:
+    case RT_SERIAL_EVENT_RX_DMADONE:
+    {
+        struct rt_serial_rx_fifo *rx_fifo;
+        rt_size_t rx_length;
+        rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
+        RT_ASSERT(rx_fifo != RT_NULL);
+
+#ifdef RT_SERIAL_USING_DMA
+        rt_base_t level;
+        /* If the event is RT_SERIAL_EVENT_RX_IND, rx_length is equal to 0 */
+        rx_length = event >> 8;
+
+        /* RT_SERIAL_EVENT_RX_DMADONE MODE */
+        if (rx_length != 0)
         {
-            struct rt_serial_rx_fifo *rx_fifo;
-            rt_size_t rx_length = 0;
-            rx_fifo = (struct rt_serial_rx_fifo *)serial->serial_rx;
-            rt_base_t level;
-            RT_ASSERT(rx_fifo != RT_NULL);
-
-            /* If the event is RT_SERIAL_EVENT_RX_IND, rx_length is equal to 0 */
-            rx_length = (event & (~0xff)) >> 8;
-
-            if (rx_length)
-            { /* RT_SERIAL_EVENT_RX_DMADONE MODE */
-                level = rt_hw_interrupt_disable();
-                rt_serial_update_write_index(&(rx_fifo->rb), rx_length);
-                rt_hw_interrupt_enable(level);
-            }
-
-            /* Get the length of the data from the ringbuffer */
-            rx_length = rt_ringbuffer_data_len(&rx_fifo->rb);
-            if (rx_length == 0) break;
-
-            if (serial->parent.open_flag & RT_SERIAL_RX_BLOCKING)
+#ifdef RT_SERIAL_BUF_STRATEGY_DROP
+            rt_uint8_t *ptr;
+            rt_size_t size;
+            rt_size_t put_len;
+            /* UART_IT_IDLE and dma isr */
+            level = rt_spin_lock_irqsave(&serial->spinlock);
+            do
             {
-                if (rx_fifo->rx_cpt_index && rx_length >= rx_fifo->rx_cpt_index )
-                {
-                    rx_fifo->rx_cpt_index = 0;
-                    rt_completion_done(&(rx_fifo->rx_cpt));
-                }
-            }
-            /* Trigger the receiving completion callback */
-            if (serial->parent.rx_indicate != RT_NULL)
-                serial->parent.rx_indicate(&(serial->parent), rx_length);
+                rt_serial_update_write_index(&rx_fifo->dma_ping_rb, rx_length);
 
-            if (serial->rx_notify.notify)
+                size = rt_ringbuffer_get_direct(&rx_fifo->dma_ping_rb, &ptr);
+
+                put_len = rt_ringbuffer_put(&rx_fifo->rb, ptr, size);
+                if (put_len != size)
+                    break;
+
+                size = rt_ringbuffer_get_direct(&rx_fifo->dma_ping_rb, &ptr);
+                if (size == 0)
+                    break;
+
+                rt_ringbuffer_put(&rx_fifo->rb, ptr, size);
+            } while (0);
+            rt_spin_unlock_irqrestore(&serial->spinlock, level);
+#else
+            rt_uint8_t *ptr;
+            rt_size_t size;
+            /* UART_IT_IDLE and dma isr */
+            level = rt_spin_lock_irqsave(&serial->spinlock);
+            do
             {
-                serial->rx_notify.notify(serial->rx_notify.dev);
-            }
+                rt_serial_update_write_index(&rx_fifo->dma_ping_rb, rx_length);
+
+                size = rt_ringbuffer_get_direct(&rx_fifo->dma_ping_rb, &ptr);
+
+                rt_ringbuffer_put_force(&rx_fifo->rb, ptr, size);
+
+                size = rt_ringbuffer_get_direct(&rx_fifo->dma_ping_rb, &ptr);
+                if (size == 0)
+                    break;
+
+                rt_ringbuffer_put_force(&rx_fifo->rb, ptr, size);
+            } while (0);
+            rt_spin_unlock_irqrestore(&serial->spinlock, level);
+#endif /* RT_SERIAL_BUF_STRATEGY_DROP */
+        }
+#endif /* RT_SERIAL_USING_DMA */
+
+        rx_length = rt_ringbuffer_data_len(&rx_fifo->rb);
+        if (rx_length == 0)
+        {
             break;
         }
 
-        /* Interrupt transmit event */
-        case RT_SERIAL_EVENT_TX_DONE:
+        if (serial->parent.open_flag & RT_SERIAL_RX_BLOCKING)
         {
-            struct rt_serial_tx_fifo *tx_fifo;
-            rt_size_t tx_length = 0;
-            tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
-            RT_ASSERT(tx_fifo != RT_NULL);
-
-            /* Get the length of the data from the ringbuffer */
-            tx_length = rt_ringbuffer_data_len(&tx_fifo->rb);
-            /* If there is no data in tx_ringbuffer,
-             * then the transmit completion callback is triggered*/
-            if (tx_length == 0)
+            if (rx_fifo->rx_cpt_index && rx_length >= rx_fifo->rx_cpt_index)
             {
-                /* Trigger the transmit completion callback */
-                if (serial->parent.tx_complete != RT_NULL)
-                    serial->parent.tx_complete(&serial->parent, RT_NULL);
-
-                /* Maybe some datas left in the buffer still need to be sent in block mode,
-                 * so tx_fifo->activated should be RT_TRUE */
-                if (serial->parent.open_flag & RT_SERIAL_TX_BLOCKING)
-                {
-                    rt_completion_done(&(tx_fifo->tx_cpt));
-                }
-                else
-                {
-                    tx_fifo->activated = RT_FALSE;
-                }
-
-                break;
+                rx_fifo->rx_cpt_index = 0;
+                rt_completion_done(&rx_fifo->rx_cpt);
             }
-
-            /* Call the transmit interface for transmission again */
-            /* Note that in interrupt mode, tx_fifo->buffer and tx_length
-             * are inactive parameters */
-            serial->ops->transmit(serial,
-                                tx_fifo->buffer,
-                                tx_length,
-                                serial->parent.open_flag & ( \
-                                RT_SERIAL_TX_BLOCKING | \
-                                RT_SERIAL_TX_NON_BLOCKING));
-            break;
         }
 
-        case RT_SERIAL_EVENT_TX_DMADONE:
+        /* Trigger the receiving completion callback */
+        if (serial->parent.rx_indicate != RT_NULL)
         {
-            struct rt_serial_tx_fifo *tx_fifo;
-            tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
-            RT_ASSERT(tx_fifo != RT_NULL);
+            serial->parent.rx_indicate(&serial->parent, rx_length);
+        }
 
-            tx_fifo->activated = RT_FALSE;
+        if (serial->rx_notify.notify != RT_NULL)
+        {
+            serial->rx_notify.notify(serial->rx_notify.dev);
+        }
+        break;
+    }
+
+    /* Interrupt transmit event */
+    case RT_SERIAL_EVENT_TX_DONE:
+    {
+        struct rt_serial_tx_fifo *tx_fifo;
+        rt_size_t tx_length;
+        rt_ssize_t transmit_size;
+        tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+        RT_ASSERT(tx_fifo != RT_NULL);
+
+        /* Get the length of the data from the ringbuffer */
+        tx_length = rt_ringbuffer_data_len(&tx_fifo->rb);
+
+        /* If there is no data in tx_ringbuffer,
+         * then the transmit completion callback is triggered*/
+        if (tx_length == 0)
+        {
+            rt_completion_done(&tx_fifo->tx_cpt);
 
             /* Trigger the transmit completion callback */
             if (serial->parent.tx_complete != RT_NULL)
+            {
                 serial->parent.tx_complete(&serial->parent, RT_NULL);
-
-            if (serial->parent.open_flag & RT_SERIAL_TX_BLOCKING)
-            {
-                rt_completion_done(&(tx_fifo->tx_cpt));
-                break;
             }
 
-            rt_serial_update_read_index(&tx_fifo->rb, tx_fifo->put_size);
-            /* Get the length of the data from the ringbuffer.
-             * If there is some data in tx_ringbuffer,
-             * then call the transmit interface for transmission again */
-            if (rt_ringbuffer_data_len(&tx_fifo->rb))
-            {
-                tx_fifo->activated = RT_TRUE;
-
-                rt_uint8_t *put_ptr  = RT_NULL;
-                /* Get the linear length buffer from rinbuffer */
-                tx_fifo->put_size = rt_serial_get_linear_buffer(&(tx_fifo->rb), &put_ptr);
-                /* Call the transmit interface for transmission again */
-                serial->ops->transmit(serial,
-                                    put_ptr,
-                                    tx_fifo->put_size,
-                                    RT_SERIAL_TX_NON_BLOCKING);
-            }
-
+            rt_atomic_flag_clear(&tx_fifo->activated);
             break;
         }
 
-        default:
-            break;
+        rt_atomic_flag_test_and_set(&tx_fifo->activated);
+        /* Call the transmit interface for transmission again */
+        /* Note that in interrupt mode, tx_fifo->buffer and tx_length
+         * are inactive parameters */
+        transmit_size = serial->ops->transmit(serial,
+                                              tx_fifo->rb.buffer_ptr,
+                                              tx_length,
+                                              serial->parent.open_flag & (RT_SERIAL_TX_BLOCKING | RT_SERIAL_TX_NON_BLOCKING));
+        if (transmit_size <= 0)
+        {
+            rt_atomic_flag_clear(&tx_fifo->activated);
+        }
+        break;
+    }
+
+#ifdef RT_SERIAL_USING_DMA
+    case RT_SERIAL_EVENT_TX_DMADONE:
+    {
+        struct rt_serial_tx_fifo *tx_fifo;
+        rt_size_t tx_length;
+        rt_ssize_t transmit_size;
+        tx_fifo = (struct rt_serial_tx_fifo *)serial->serial_tx;
+        RT_ASSERT(tx_fifo != RT_NULL);
+        /* nonblock */
+        if ((serial->parent.open_flag & RT_SERIAL_TX_BLOCKING) != RT_SERIAL_TX_BLOCKING)
+        {
+            /* Each interruption upon entry indicates that the previous `put_size` has already been sent completely */
+            rt_serial_update_read_index(&tx_fifo->rb, tx_fifo->put_size);
+
+            /* Get the length of the data from the ringbuffer */
+            tx_length = rt_ringbuffer_data_len(&tx_fifo->rb);
+
+            if (tx_length != 0)
+            {
+                /* If there is some data in tx_ringbuffer,
+                 * then call the transmit interface for transmission again */
+                rt_atomic_flag_test_and_set(&tx_fifo->activated);
+
+                rt_uint8_t *put_ptr;
+                /* Get the linear length buffer from ringbuffer */
+                tx_fifo->put_size = rt_serial_get_linear_buffer(&tx_fifo->rb, &put_ptr);
+
+                /* Call the transmit interface for transmission again */
+                transmit_size = serial->ops->transmit(serial,
+                                                      put_ptr,
+                                                      tx_fifo->put_size,
+                                                      RT_SERIAL_TX_NON_BLOCKING);
+                if (transmit_size <= 0)
+                {
+                    rt_atomic_flag_clear(&tx_fifo->activated);
+                }
+                break;
+            }
+        }
+
+        rt_completion_done(&tx_fifo->tx_cpt);
+
+        /* Trigger the transmit completion callback */
+        if (serial->parent.tx_complete != RT_NULL)
+        {
+            serial->parent.tx_complete(&serial->parent, RT_NULL);
+        }
+
+        rt_atomic_flag_clear(&tx_fifo->activated);
+        break;
+    }
+#endif /* RT_SERIAL_USING_DMA */
+    default:
+        break;
     }
 }

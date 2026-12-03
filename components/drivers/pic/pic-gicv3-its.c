@@ -121,7 +121,8 @@ static rt_uint32_t lpi_id_bits;
 static void *lpi_table;
 static void *lpi_pending_table;
 static rt_bitmap_t *lpis_vectors = RT_NULL;
-static struct rt_spinlock lpis_lock = {}, map_lock = {};
+static RT_DEFINE_SPINLOCK(lpis_lock);
+static RT_DEFINE_SPINLOCK(map_lock);
 static rt_list_t its_nodes = RT_LIST_OBJECT_INIT(its_nodes);
 static rt_list_t map_nodes = RT_LIST_OBJECT_INIT(map_nodes);
 
@@ -1481,6 +1482,7 @@ rt_err_t gicv3_its_ofw_probe(struct rt_ofw_node *np, const struct rt_ofw_node_id
             goto _free_all;
         }
 
+        rt_list_init(&its->list);
         its->base = rt_ofw_iomap(its_np, 0);
 
         if (!its->base)
@@ -1500,7 +1502,6 @@ rt_err_t gicv3_its_ofw_probe(struct rt_ofw_node *np, const struct rt_ofw_node_id
         }
 
         its->np = its_np;
-        rt_list_init(&its->list);
         rt_list_insert_before(&its_nodes, &its->list);
     }
 
@@ -1576,8 +1577,7 @@ rt_err_t gicv3_its_ofw_probe(struct rt_ofw_node *np, const struct rt_ofw_node_id
 _free_all:
     rt_list_for_each_entry_safe(its, its_next, &its_nodes, list)
     {
-        rt_free(its);
-        rt_list_remove(&its->list);
+        its_init_fail(its);
     }
 
     return err;

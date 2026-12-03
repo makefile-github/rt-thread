@@ -8,7 +8,7 @@ menu "Chip Configuration"
         select RT_USING_COMPONENTS_INIT
         select RT_USING_USER_MAIN
         default y
-        choice
+        choice CORTEX_M_SEL
             prompt "Select the kernel"
             default CORTEX_M0
             config CORTEX_M0
@@ -17,7 +17,7 @@ menu "Chip Configuration"
                 bool "CORTEX_M3" 
         endchoice
 
-    choice
+    choice SOC_HT32F_SEL
         prompt "Select the chip you are using"
         depends on CORTEX_M0
         default HT32F52352
@@ -85,7 +85,7 @@ menu "Chip Configuration"
                 bool "HT32F67741"
     endchoice
     
-    choice
+    choice SOC_HT32F1_SEL
         prompt "Select the chip you are using"
         depends on CORTEX_M3
         default HT32F52352
@@ -126,7 +126,7 @@ menu "On-chip Peripheral Drivers"
     menuconfig BSP_USING_UART
         bool "Enable UART"
         default n
-        select RT_USING_SERIAL
+        select RT_USING_SERIAL if BSP_USING_UART
         if BSP_USING_UART
             config BSP_USING_USART0
                 bool "Enable USART0"
@@ -209,70 +209,51 @@ menu "On-chip Peripheral Drivers"
                     default "hw_i2c1"
                 endif
 
-            menuconfig BSP_USING_I2C_SW
-                bool "Enable I2C Bus(software)"
-                default n
-                select BSP_USING_GPIO if BSP_USING_I2C_SW
-                select RT_USING_I2C if BSP_USING_I2C_SW
-                
-                if BSP_USING_I2C_SW
-                    config BSP_USING_I2C0_SW
-                    bool "Enable Software I2C0 Bus"
-                    default n
-                    config BSP_USING_I2C0_SW_NAME
-                    depends on BSP_USING_I2C0_SW
-                    string "software i2c0 name"
-                    default "sw_i2c0"
-                    if BSP_USING_I2C0_SW
-                            config BSP_I2C0_SLC_PIN
-                            int "i2c0 slc pin number"
-                            range 0 51
-                            default 22
+    menuconfig BSP_USING_SOFT_I2C
+        bool "Enable software I2C (swi2c)"
+        default n
+        select RT_USING_I2C
+        select RT_USING_SOFT_I2C
+        if BSP_USING_SOFT_I2C
+        menuconfig BSP_USING_SOFT_I2C0
+            bool "Enable software I2C0 Bus (swi2c0)"
+            default n
+            select RT_USING_SOFT_I2C0
+            if BSP_USING_SOFT_I2C0
+                config RT_SOFT_I2C0_SCL_PIN
+                    int "swi2c0 SCL pin number"
+                    default 22
+                config RT_SOFT_I2C0_SDA_PIN
+                    int "swi2c0 SDA pin number"
+                    default 23
+            endif
 
-                            config BSP_I2C0_SDA_PIN
-                            int "i2c0 sda pin number"
-                            range 0 51
-                            default 23
-                    endif
-                    
-                    config BSP_USING_I2C1_SW
-                    bool "Enable Software I2C1 Bus"
-                    default n
-                    config BSP_USING_I2C1_SW_NAME
-                    depends on BSP_USING_I2C1_SW
-                    string "software i2c1 name"
-                    default "sw_i2c1"
-                    if BSP_USING_I2C1_SW
-                            config BSP_I2C1_SLC_PIN
-                            int "i2c1 slc pin number"
-                            range 0 51
-                            default 24
+        menuconfig BSP_USING_SOFT_I2C1
+            bool "Enable software I2C1 Bus (swi2c1)"
+            default n
+            select RT_USING_SOFT_I2C1
+            if BSP_USING_SOFT_I2C1
+                config RT_SOFT_I2C1_SCL_PIN
+                    int "swi2c1 SCL pin number"
+                    default 24
+                config RT_SOFT_I2C1_SDA_PIN
+                    int "swi2c1 SDA pin number"
+                    default 25
+            endif
 
-                            config BSP_I2C1_SDA_PIN
-                            int "i2c1 sda pin number"
-                            range 0 51
-                            default 25
-                    endif
-                    
-                    config BSP_USING_I2C2_SW
-                    bool "Enable Software I2C2 Bus"
-                    default n
-                    config BSP_USING_I2C2_SW_NAME
-                    depends on BSP_USING_I2C2_SW
-                    string "software i2c2 name"
-                    default "sw_i2c2"
-                    if BSP_USING_I2C2_SW
-                            config BSP_I2C2_SLC_PIN
-                            int "i2c2 slc pin number"
-                            range 0 51
-                            default 26
-
-                            config BSP_I2C2_SDA_PIN
-                            int "i2c2 sda pin number"
-                            range 0 51
-                            default 27
-                    endif
-                endif
+        menuconfig BSP_USING_SOFT_I2C2
+            bool "Enable software I2C2 Bus (swi2c2)"
+            default n
+            select RT_USING_SOFT_I2C2
+            if BSP_USING_SOFT_I2C2
+                config RT_SOFT_I2C2_SCL_PIN
+                    int "swi2c2 SCL pin number"
+                    default 26
+                config RT_SOFT_I2C2_SDA_PIN
+                    int "swi2c2 SDA pin number"
+                    default 27
+            endif
+        endif
         endif
 
     menuconfig BSP_USING_ADC
@@ -306,10 +287,181 @@ menu "On-chip Peripheral Drivers"
         depends on BSP_USING_WDT
         string "wdt device name"
         default "wdt"
+
+    menuconfig BSP_USING_CAN
+        bool "Enable CAN"
+        depends on SOC_HT32F53241 || SOC_HT32F53242 || SOC_HT32F53252
+        default n
+        select RT_USING_CAN if BSP_USING_CAN
+        config BSP_USING_CAN_NAME
+        depends on BSP_USING_CAN
+        string "can device name"
+        default "can"
+        if BSP_USING_CAN
+            config CAN_DEFAULT_BASE_CONFIGURATION  
+                choice BSP_CAN_BAUD_SEL
+                    prompt "Default CAN baud rate"
+                    default BSP_USING_CAN500kBaud
+                    config BSP_USING_CAN1MBaud
+                        bool "CAN1MBaud"
+                    config BSP_USING_CAN800kBaud
+                        bool "CAN800kBaud"
+                    config BSP_USING_CAN500kBaud
+                        bool "CAN500kBaud"
+                    config BSP_USING_CAN250kBaud
+                        bool "CAN250kBaud"
+                    config BSP_USING_CAN125kBaud
+                        bool "CAN125kBaud"
+                    config BSP_USING_CAN100kBaud
+                        bool "CAN100kBaud"
+                    config BSP_USING_CAN50kBaud
+                        bool "CAN50kBaud"
+                    config BSP_USING_CAN20kBaud
+                        bool "CAN20kBaud"
+                    config BSP_USING_CAN10kBaud
+                        bool "CAN10kBaud"
+                endchoice
+                choice BSP_RT_CAN_MODE_SEL
+                    prompt "Default CAN mode"
+                    default BSP_USING_RT_CAN_MODE_NORMAL
+                    config BSP_USING_RT_CAN_MODE_NORMAL
+                        bool "RT_CAN_MODE_NORMAL"
+                    config BSP_USING_RT_CAN_MODE_LISTEN
+                        bool "RT_CAN_MODE_LISTEN"
+                    config BSP_USING_RT_CAN_MODE_LOOPBACK
+                        bool "RT_CAN_MODE_LOOPBACK"
+                    config BSP_USING_RT_CAN_MODE_LOOPBACKANLISTEN
+                        bool "RT_CAN_MODE_LOOPBACKANLISTEN"
+                endchoice
+
+                config BSP_USING_CAN_BAUD
+                int
+                default 1000000 if BSP_USING_CAN1MBaud
+                default 800000 if BSP_USING_CAN800kBaud
+                default 500000 if BSP_USING_CAN500kBaud
+                default 250000 if BSP_USING_CAN250kBaud
+                default 125000 if BSP_USING_CAN125kBaud
+                default 100000 if BSP_USING_CAN100kBaud
+                default 50000 if BSP_USING_CAN50kBaud
+                default 20000 if BSP_USING_CAN20kBaud
+                default 10000 if BSP_USING_CAN10kBaud
+
+                config BSP_USING_CAN_MODE
+                int
+                default 0 if BSP_USING_RT_CAN_MODE_NORMAL
+                default 1 if BSP_USING_RT_CAN_MODE_LISTEN
+                default 2 if BSP_USING_RT_CAN_MODE_LOOPBACK
+                default 3 if BSP_USING_RT_CAN_MODE_LOOPBACKANLISTEN
+            
+            config CAN_DEFAULT_FILTER_TABLE_CONFIGURATION
+                choice BSP_CAN_MODE_STD_SEL
+                    prompt "Default filter id mode"
+                    default BSP_USING_CAN_STD_ID
+                    config BSP_USING_CAN_STD_ID
+                        bool "CAN_STD_ID"
+                    config BSP_USING_CAN_EXT_ID
+                        bool "CAN_EXT_ID"
+                endchoice
+
+                choice BSP_CAN_MODE_DATA_SEL
+                    prompt "Default filter frame mode"
+                    default BSP_USING_CAN_DATA_FRAME
+                    config BSP_USING_CAN_DATA_FRAME
+                        bool "CAN_DATA_FRAME"
+                    config BSP_USING_CAN_REMOTE_FRAME
+                        bool "CAN_REMOTE_FRAME"
+                endchoice
+
+                config BSP_USING_CAN_ID_MODE
+                int
+                default 0 if BSP_USING_CAN_STD_ID
+                default 1 if BSP_USING_CAN_EXT_ID
+
+                config BSP_USING_CAN_FRAME_MODE
+                int
+                default 0 if BSP_USING_CAN_REMOTE_FRAME
+                default 1 if BSP_USING_CAN_DATA_FRAME
+
+                config BSP_USING_CAN_MSG_NUM
+                int "Default filter table number"
+                range 0 31
+                default 0
+
+                config BSP_USING_CAN_ID
+                hex "Default filter arbitration bit(ID)"
+                range 0 0x7FF if BSP_USING_CAN_STD_ID
+                default 0x541 if BSP_USING_CAN_STD_ID
+                range 0 0x1FFFFFFF if BSP_USING_CAN_EXT_ID
+                default 0x541 if BSP_USING_CAN_EXT_ID
+
+                config BSP_USING_CAN_MASK
+                hex "Default filter mask bit(MASK)"
+                range 0 0x7FF if BSP_USING_CAN_STD_ID
+                default 0x7FF if BSP_USING_CAN_STD_ID
+                range 0 0x1FFFFFFF if BSP_USING_CAN_EXT_ID
+                default 0x1FFFFFFF if BSP_USING_CAN_EXT_ID
+
+        endif
+
+    menuconfig BSP_USING_SDIO
+        bool "Enable SDIO"
+        depends on SOC_HT32F12345 || SOC_HT32F12365 || SOC_HT32F12366
+        default n
+        select RT_USING_SDIO if BSP_USING_SDIO
+        select RT_USING_DFS if BSP_USING_SDIO
+        config BSP_USING_SDIO_NAME
+        depends on BSP_USING_SDIO
+        string "sdio device name"
+        default "sd0"
+
+    menuconfig BSP_USING_USBD
+        bool "Enable USB BUS"
+        default n
+        select RT_USING_USB_DEVICE if BSP_USING_USBD
+        config BSP_USING_USBD_NAME
+        depends on BSP_USING_USBD
+        string "usbd device name"
+        default "usbd"
 endmenu
 
 menu "Board extended module Drivers"
 
 endmenu
+
+    config RT_SOFT_I2C0_HAS_PIN_DEFAULT
+        bool
+        default y if RT_USING_SOFT_I2C0
+
+    config RT_SOFT_I2C0_SCL_PIN_DEFAULT
+        int
+        default 22 if RT_USING_SOFT_I2C0
+
+    config RT_SOFT_I2C0_SDA_PIN_DEFAULT
+        int
+        default 23 if RT_USING_SOFT_I2C0
+
+    config RT_SOFT_I2C1_HAS_PIN_DEFAULT
+        bool
+        default y if RT_USING_SOFT_I2C1
+
+    config RT_SOFT_I2C1_SCL_PIN_DEFAULT
+        int
+        default 24 if RT_USING_SOFT_I2C1
+
+    config RT_SOFT_I2C1_SDA_PIN_DEFAULT
+        int
+        default 25 if RT_USING_SOFT_I2C1
+
+    config RT_SOFT_I2C2_HAS_PIN_DEFAULT
+        bool
+        default y if RT_USING_SOFT_I2C2
+
+    config RT_SOFT_I2C2_SCL_PIN_DEFAULT
+        int
+        default 26 if RT_USING_SOFT_I2C2
+
+    config RT_SOFT_I2C2_SDA_PIN_DEFAULT
+        int
+        default 27 if RT_USING_SOFT_I2C2
 
 endmenu

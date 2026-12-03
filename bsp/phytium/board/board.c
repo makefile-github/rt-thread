@@ -44,7 +44,9 @@
 #include "fcpu_info.h"
 #include "fiopad.h"
 
-#ifdef RT_USING_SMP
+#ifdef RT_USING_SMP /* SMP */
+    #include "fpsci.h"
+#elif defined(RT_USING_AMP)
     #include "fpsci.h"
 #endif
 
@@ -120,8 +122,8 @@ void rt_hw_timer_isr(int vector, void *parameter)
 
 int rt_hw_timer_init(void)
 {
-    rt_hw_interrupt_install(GENERIC_TIMER_NS_IRQ_NUM, rt_hw_timer_isr, RT_NULL, "tick");
-    rt_hw_interrupt_umask(GENERIC_TIMER_NS_IRQ_NUM);
+    rt_hw_interrupt_install(GENERIC_PTIMER_EL1_IRQ_NUM, rt_hw_timer_isr, RT_NULL, "tick");
+    rt_hw_interrupt_umask(GENERIC_PTIMER_EL1_IRQ_NUM);
     timer_step = gtimer_get_counter_frequency();
     FASSERT_MSG((timer_step > 1000000), "invalid freqency %ud", timer_step);
     timer_step /= RT_TICK_PER_SECOND;
@@ -161,11 +163,9 @@ void rt_hw_board_aarch64_init(void)
 
     phytium_interrupt_init();
 
-    rt_hw_gtimer_init();
+    FIOMuxInit();
 
     FEarlyUartProbe();
-
-    FIOMuxInit();
 
     /* compoent init */
 #ifdef RT_USING_COMPONENTS_INIT
@@ -180,6 +180,12 @@ void rt_hw_board_aarch64_init(void)
 
     rt_thread_idle_sethook(idle_wfi);
 
+    rt_hw_gtimer_init();
+
+#if defined(USE_OPENAMP)
+    FPsciInit();
+#endif
+
 #ifdef RT_USING_SMP
     FPsciInit();
     /* install IPI handle */
@@ -189,9 +195,29 @@ void rt_hw_board_aarch64_init(void)
 #endif
 
 }
+
+void rt_hw_console_output(const char *str)
+{
+    rt_size_t i = 0, size = 0;
+    char a = '\r';
+    rt_enter_critical();
+
+    size = rt_strlen(str);
+    for( i = 0; i < size; i++)
+    {
+        if (*(str + i) == '\n')
+        {
+            OutByte(a);
+        }
+        OutByte(*(str + i));
+    }
+
+    rt_exit_critical();
+}
+
 #else
 
-#if defined(TARGET_E2000D)
+#if defined(TARGET_PE2202)
 #define FT_GIC_REDISTRUBUTIOR_OFFSET 2
 #endif
 
@@ -273,4 +299,3 @@ void rt_hw_board_init(void)
     rt_hw_board_aarch32_init();
 #endif
 }
-

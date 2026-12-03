@@ -12,10 +12,9 @@
 #define __DAC_H__
 #include <rtthread.h>
 /**
- * @addtogroup  Drivers          RTTHREAD Driver
- * @defgroup    DAC           DAC
- *
+ * @defgroup    group_drivers_dac DAC
  * @brief       DAC driver api
+ * @ingroup     group_device_driver
  *
  * <b>Example</b>
  * @code {.c}
@@ -44,7 +43,7 @@
  *     ret = rt_dac_enable(dac_dev, DAC_DEV_CHANNEL);
  *
  *     value = atoi(argv[1]);
- *     rt_dac_write(dac_dev, DAC_DEV_NAME, DAC_DEV_CHANNEL, value);
+ *     rt_dac_write(dac_dev, DAC_DEV_CHANNEL, value);
  *     rt_kprintf("the value is :%d \n", value);
  *
  *     vol = value * REFER_VOLTAGE / CONVERT_BITS;
@@ -59,12 +58,10 @@
  * MSH_CMD_EXPORT(dac_vol_sample, dac voltage convert sample);
  *
  * @endcode
- *
- * @ingroup Drivers
  */
 
 /*!
- * @addtogroup DAC
+ * @addtogroup group_drivers_dac
  * @{
  */
 struct rt_dac_device;

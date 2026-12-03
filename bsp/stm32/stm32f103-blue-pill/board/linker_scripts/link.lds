@@ -3,10 +3,13 @@
  */
 
 /* Program Entry, set to mark it as "used" and avoid gc */
+_ROM_SIZE = DEFINED(_ROM_SIZE) ? _ROM_SIZE : 128k;
+_RAM_SIZE = DEFINED(_RAM_SIZE) ? _RAM_SIZE : 20k;
+
 MEMORY
 {
-    ROM (rx) : ORIGIN = 0x08000000, LENGTH = 128k /* 128KB flash */
-    RAM (rw) : ORIGIN = 0x20000000, LENGTH =  20k /* 20K sram */
+    ROM (rx) : ORIGIN = 0x08000000, LENGTH = _ROM_SIZE
+    RAM (rw) : ORIGIN = 0x20000000, LENGTH = _RAM_SIZE
 }
 ENTRY(Reset_Handler)
 _system_stack_size = 0x400;
@@ -62,15 +65,15 @@ SECTIONS
     .ARM.exidx :
     {
         *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-
-        /* This is used by the startup in order to initialize the .data secion */
-        _sidata = .;
     } > ROM
     __exidx_end = .;
 
+    /* Used by the startup to initialize .data. */
+    _sidata = LOADADDR(.data);
+
     /* .data section which is used for initialized data */
 
-    .data : AT (_sidata)
+    .data :
     {
         . = ALIGN(4);
         /* This is used by the startup in order to initialize the .data secion */
@@ -88,14 +91,14 @@ SECTIONS
         . = ALIGN(4);
         /* This is used by the startup in order to initialize the .data secion */
         _edata = . ;
-    } >RAM
+    } >RAM AT> ROM
 
-    .stack :
+    .stack (NOLOAD) :
     {
-        . = ALIGN(4);
+        . = ALIGN(8);
         _sstack = .;
         . = . + _system_stack_size;
-        . = ALIGN(4);
+        . = ALIGN(8);
         _estack = .;
     } >RAM
 

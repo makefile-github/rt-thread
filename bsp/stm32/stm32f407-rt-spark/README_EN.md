@@ -64,6 +64,14 @@ The instructions for use are divided into two sections as follows:
 
 This BSP provides developers with MDK5 and IAR projects and supports GCC development environment. The following is an example of how to get the system up and running using the MDK5 development environment.
 
+**Attention please！！！**
+
+Before the compilation work, please open ENV and execute the following command (this command is used to pull the necessary HAL library and CMSIS library, otherwise it cannot be compiled)：
+
+```bash
+pkgs --update
+```
+
 #### Hardware Connection
 
 Connect the board to the PC with a cable and turn on the power switch.
@@ -104,6 +112,16 @@ This BSP only enables GPIO and Serial1 by default. If you want to use more advan
 4. Enter the `scons --target=mdk5/iar` command to regenerate the project.
 
 For a more detailed description of this chapter, please refer to [STM32 Series BSP Peripheral Driver Tutorial](... /docs/STM32 Series BSP Peripheral Driver Tutorial.md).
+
+### Enabling the Device Model (DM)
+
+This BSP uses `RT_USING_DM` to select either the device-model drivers or the legacy BSP drivers. When DM is enabled, GPIO and EXTI are described by the device tree and the legacy STM32 GPIO driver is excluded from the build.
+
+1. Run `scons --menuconfig` in this BSP directory.
+2. Open `Device Drivers` and enable `Enable device driver model with device tree`.
+3. Save the configuration and run `scons -jN` for a GCC build.
+
+The BSP automatically selects OFW, built-in FDT, PIC, NVIC, and PIN support with `RT_USING_DM`, and uses `board/dts/stm32f407-rt-spark.dts`. The build converts and embeds the DTB automatically.
 
 ## Notes
 

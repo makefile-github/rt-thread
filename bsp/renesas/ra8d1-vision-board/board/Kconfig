@@ -1,12 +1,5 @@
 menu "Hardware Drivers Config"
 
-    config SOC_R7FA8D1AH
-        bool
-        select SOC_SERIES_R7FA8M85
-        select RT_USING_COMPONENTS_INIT
-        select RT_USING_USER_MAIN
-        default y
-
     menu "Onboard Peripheral Drivers"
 
         menuconfig BSP_USING_FS
@@ -21,12 +14,25 @@ menu "Hardware Drivers Config"
                     select RT_USING_MTD_NOR
                     select BSP_USING_ONCHIP_FLASH
                     default n
-                config BSP_USING_SDCARD_FS
+
+                menuconfig BSP_USING_SDCARD_FS
                     bool "Enable SDCARD filesystem"
                     select BSP_USING_SDHI
                     select BSP_USING_SDHI1
                     select RT_USING_DFS_ELMFAT
                     default n
+                    
+                    if  BSP_USING_SDCARD_FS
+
+                        config SDHI_USING_CD
+                            bool "enable RA_SDHI_CD_PIN"
+                            default y
+
+                        config RA_SDHI_CD_PIN
+                            string "SD Card hot plug detection pin"
+                            default "p503"
+                    endif
+                
                 config BSP_USING_SPICARD_FS
                     bool "Enable SPI FLASH filesystem"
                     select BSP_USING_SCI
@@ -68,7 +74,7 @@ menu "Hardware Drivers Config"
 
     menu "On-chip Peripheral Drivers"
 
-        rsource "../../libraries/HAL_Drivers/Kconfig"
+        rsource "../../libraries/HAL_Drivers/drivers/Kconfig"
 
         menuconfig BSP_USING_ADC
             bool "Enable ADC"
@@ -176,7 +182,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI0"
                     default n
                     if BSP_USING_SCI0
-                        choice
+                        choice BSP_SCI0_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI0_SPI
                         config BSP_USING_SCI0_SPI
@@ -207,7 +213,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI1"
                     default n
                     if BSP_USING_SCI1
-                        choice
+                        choice BSP_SCI1_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI1_SPI
                         config BSP_USING_SCI1_SPI
@@ -238,7 +244,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI2"
                     default n
                     if BSP_USING_SCI2
-                        choice
+                        choice BSP_SCI2_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI2_SPI
                         config BSP_USING_SCI2_SPI
@@ -269,7 +275,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI3"
                     default n
                     if BSP_USING_SCI3
-                        choice
+                        choice BSP_SCI3_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI3_SPI
                         config BSP_USING_SCI3_SPI
@@ -300,7 +306,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI4"
                     default n
                     if BSP_USING_SCI4
-                        choice
+                        choice BSP_SCI4_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI4_SPI
                         config BSP_USING_SCI4_SPI
@@ -331,7 +337,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI5"
                     default n
                     if BSP_USING_SCI5
-                        choice
+                        choice BSP_SCI5_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI5_SPI
                         config BSP_USING_SCI5_SPI
@@ -362,7 +368,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI6"
                     default n
                     if BSP_USING_SCI6
-                        choice
+                        choice BSP_SCI6_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI6_SPI
                         config BSP_USING_SCI6_SPI
@@ -393,7 +399,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI7"
                     default n
                     if BSP_USING_SCI7
-                        choice
+                        choice BSP_SCI7_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI7_SPI
                         config BSP_USING_SCI7_SPI
@@ -424,7 +430,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI8"
                     default n
                     if BSP_USING_SCI8
-                        choice
+                        choice BSP_SCI8_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI8_SPI
                         config BSP_USING_SCI8_SPI
@@ -455,7 +461,7 @@ menu "Hardware Drivers Config"
                     bool "Enable SCI9"
                     default n
                     if BSP_USING_SCI9
-                        choice
+                        choice BSP_SCI9_SEL
                         prompt "choice sci mode"
                         default BSP_USING_SCI9_SPI
                         config BSP_USING_SCI9_SPI
@@ -500,6 +506,7 @@ menu "Hardware Drivers Config"
         menuconfig BSP_USING_HW_I2C
             bool "Enable hardware I2C BUS"
             default n
+            select RT_USING_I2C
             if BSP_USING_HW_I2C
                 config BSP_USING_HW_I2C0
                     bool "Enable Hardware I2C0 BUS"
@@ -507,30 +514,6 @@ menu "Hardware Drivers Config"
                 config BSP_USING_HW_I2C1
                     bool "Enable Hardware I2C1 BUS"
                     default n
-            endif
-
-        menuconfig BSP_USING_SOFT_I2C
-            bool "Enable software I2C bus"
-            select RT_USING_I2C
-            select RT_USING_I2C_BITOPS
-            select RT_USING_PIN
-            default n
-            if BSP_USING_SOFT_I2C
-                config BSP_USING_SOFT_I2C
-                menuconfig BSP_USING_I2C1
-                    bool "Enable I2C1 Bus (software simulation)"
-                    default n
-                    if BSP_USING_I2C1
-                        comment "Please refer to the 'bsp_io.h' file to configure the pins"
-                        config BSP_I2C1_SCL_PIN
-                            hex "i2c1 scl pin number (hex)"
-                            range 0x0000 0xFFFF
-                            default 0x0B03
-                        config BSP_I2C1_SDA_PIN
-                            hex "i2c1 sda pin number (hex)"
-                            range 0x0000 0xFFFF
-                            default 0x050E
-                    endif
             endif
 
         menuconfig BSP_USING_SDHI

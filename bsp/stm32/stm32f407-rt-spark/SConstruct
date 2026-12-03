@@ -10,10 +10,31 @@ else:
 sys.path = sys.path + [os.path.join(RTT_ROOT, 'tools')]
 try:
     from building import *
+    import dtc
 except:
     print('Cannot found RT-Thread root directory, please check RTT_ROOT')
     print(RTT_ROOT)
     exit(-1)
+
+def bsp_pkg_check():
+    import subprocess
+
+    check_paths = [
+        os.path.join("packages", "CMSIS-Core-latest"),
+        os.path.join("packages", "stm32f4_cmsis_driver-latest"),
+        os.path.join("packages", "stm32f4_hal_driver-latest")
+    ]
+
+    need_update = not all(os.path.exists(p) for p in check_paths)
+
+    if need_update:
+        print("\n===============================================================================")
+        print("Dependency packages missing, please running 'pkgs --update'...")
+        print("If no packages are fetched, run 'pkgs --upgrade' first, then 'pkgs --update'...")
+        print("===============================================================================")
+        exit(1)
+
+RegisterPreBuildingAction(bsp_pkg_check)
 
 TARGET = 'rt-thread.' + rtconfig.TARGET_EXT
 
@@ -31,6 +52,7 @@ if rtconfig.PLATFORM in ['iccarm']:
     env.Replace(ARFLAGS = [''])
     env.Replace(LINKCOM = env["LINKCOM"] + ' --map rt-thread.map')
 
+Export('env')
 Export('RTT_ROOT')
 Export('rtconfig')
 
@@ -41,19 +63,34 @@ if os.path.exists(SDK_ROOT + '/libraries'):
 else:
     libraries_path_prefix = os.path.dirname(SDK_ROOT) + '/libraries'
 
-SDK_LIB = libraries_path_prefix
-Export('SDK_LIB')
-
 # prepare building environment
 objs = PrepareBuilding(env, RTT_ROOT, has_libcpu=False)
 
-stm32_library = 'STM32F4xx_HAL'
-rtconfig.BSP_LIBRARY_TYPE = stm32_library
+if GetDepend('RT_USING_BUILTIN_FDT'):
+    if os.getenv('DTC_PATH'):
+        os.environ['PATH'] = os.path.dirname(os.getenv('DTC_PATH')) + \
+                os.pathsep + os.environ['PATH']
 
-# include libraries
-objs.extend(SConscript(os.path.join(libraries_path_prefix, stm32_library, 'SConscript'), variant_dir='build/libraries/'+stm32_library, duplicate=0))
+    dtb_name = GetDepend('RT_BUILTIN_FDT_PATH').strip('"')
+    dts_name = os.path.splitext(dtb_name)[0] + '.dts'
+    dts_path = os.path.join(SDK_ROOT, dts_name)
+    dtc.dts_to_dtb(RTT_ROOT, [dts_name],
+            include_paths=[os.path.dirname(dts_path)])
+
+    if rtconfig.PLATFORM == 'gcc':
+        dtb_path = os.path.join(SDK_ROOT, dtb_name)
+        fdt_source = os.path.join(libraries_path_prefix, 'HAL_Drivers',
+                'drivers', 'dm', 'builtin_fdt_gcc.S')
+        fdt_object = env.Object(
+                target=os.path.join(SDK_ROOT, 'build', 'dts', 'builtin_fdt_gcc.o'),
+                source=fdt_source)
+        env.Depends(fdt_object, dtb_path)
+        objs += fdt_object
+
+rtconfig.BSP_LIBRARY_TYPE = None
+
 # include drivers
-objs.extend(SConscript(os.path.join(libraries_path_prefix, 'HAL_Drivers', 'SConscript'),variant_dir='build/libraries/'+'HAL_Drivers', duplicate=0))
+objs.extend(SConscript(os.path.join(libraries_path_prefix, 'HAL_Drivers', 'SConscript'),variant_dir='build/libraries/HAL_Drivers', duplicate=0))
 
 # make a building
 DoBuilding(TARGET, objs)

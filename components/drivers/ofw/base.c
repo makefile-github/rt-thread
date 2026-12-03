@@ -43,7 +43,7 @@ rt_err_t ofw_phandle_hash_reset(rt_phandle min, rt_phandle max)
 
     if (max > _phandle_range[1])
     {
-        rt_size_t size = sizeof(*_phandle_hash) * (max - min);
+        rt_size_t size = sizeof(*_phandle_hash) * (max - min + 1);
 
         if (!_phandle_hash)
         {
@@ -55,9 +55,11 @@ rt_err_t ofw_phandle_hash_reset(rt_phandle min, rt_phandle max)
 
             if (hash_ptr)
             {
+                rt_size_t old_min = _phandle_range[0];
                 rt_size_t old_max = _phandle_range[1];
+                rt_size_t old_count = old_max - old_min + 1;
 
-                rt_memset(&hash_ptr[old_max], 0, sizeof(_phandle_hash) * (max - old_max));
+                rt_memset(&hash_ptr[old_count], 0, size - old_count * sizeof(*_phandle_hash));
             }
         }
     }
@@ -84,7 +86,7 @@ rt_err_t ofw_phandle_hash_reset(rt_phandle min, rt_phandle max)
 static rt_phandle ofw_phandle_next(void)
 {
     rt_phandle next;
-    static struct rt_spinlock op_lock = {};
+    static RT_DEFINE_SPINLOCK(op_lock);
 
     rt_hw_spin_lock(&op_lock.lock);
 
@@ -333,8 +335,6 @@ static int ofw_prop_index_of_string(struct rt_ofw_prop *prop, const char *string
 
 static rt_int32_t ofw_strcasecmp(const char *cs, const char *ct)
 {
-    extern rt_int32_t strcasecmp(const char *cs, const char *ct);
-
     return rt_strcasecmp(cs, ct);
 }
 
@@ -1764,7 +1764,6 @@ const char *rt_ofw_get_prop_fuzzy_name(const struct rt_ofw_node *np, const char 
 
     return propname;
 }
-
 
 struct rt_ofw_prop *rt_ofw_get_prop(const struct rt_ofw_node *np, const char *name, rt_ssize_t *out_length)
 {
